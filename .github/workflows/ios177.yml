@@ -4,7 +4,7 @@ on:
     inputs:
       ipados:
         description: iPadOS version on the iPad (17.7.x)
-        default: "17.7.10"
+        default: "17.7.11"
 jobs:
   build:
     runs-on: xcode-27
