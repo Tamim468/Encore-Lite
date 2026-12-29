@@ -1,0 +1,287 @@
+diff --git a/docs/IOS17.md b/docs/IOS17.md
+index 325a0ec..a853dd8 100644
+--- a/docs/IOS17.md
++++ b/docs/IOS17.md
+@@ -1,5 +1,8 @@
+ # iOS 17
+ 
++**iOS 17.7 (experimental, not built or tested):** this tree also has a half for 17.7, for devices such as the iPad 6. It needs that system's
++shared cache: `reference.py 17.7 <folder>`, then `build_compat.py 17.7`. 17.4 to 17.6 are still refused by the hooks.
++
+ Encore Lite is one package. On iOS 17.0 to 17.3.1, with a rootless (`iphoneos-arm64`) or RootHide (`iphoneos-arm64e`) jailbreak, it looks and
+ works as on iOS 16 ([TWEAK.md](TWEAK.md)): apps that require up to iOS 18 are patched as they arrive and brought up to date with each new
+ version. Inside there are two halves, and the phone picks its own as it runs ([System.h](../tweak/System.h)):
+diff --git a/tweak/System.h b/tweak/System.h
+index 9ff01a8..5a99740 100644
+--- a/tweak/System.h
++++ b/tweak/System.h
+@@ -42,6 +42,7 @@ typedef struct {
+ static inline const ELSystem *ELSystemFor(NSOperatingSystemVersion v) {
+     const ELSystem *all[] = {&kSystem15, &kSystem16, &kSystem17};
+     for (size_t i = 0; i < sizeof all / sizeof *all; i++)
++        if (v.majorVersion == 17 && v.minorVersion > 3 && v.minorVersion != 7) continue;     // no library for 17.4 to 17.6
+         if (all[i]->major == v.majorVersion && v.minorVersion >= all[i]->oldestMinor && (all[i]->newestMinor < 0 || v.minorVersion <= all[i]->newestMinor)) return all[i];
+     return NULL;
+ }
+diff --git a/tweak/build.py b/tweak/build.py
+index 3bde7ed..5fd810f 100644
+--- a/tweak/build.py
++++ b/tweak/build.py
+@@ -227,7 +227,7 @@ def archive(files):
+ def package(architecture, files):
+     root, embeds = JAILBREAKS[architecture][1:3]
+     if embeds:
+-        firmware, systems, darwin = '15.0', 'iOS 15, iOS 16 or iOS 17.0 to 17.3', '21.*|22.*|23.[0-3].*'
++        firmware, systems, darwin = '15.0', 'iOS 15, iOS 16, iOS 17.0 to 17.3 or iOS 17.7', '21.*|22.*|23.[0-36].*'
+     else:
+         firmware, systems, darwin = '15.0', 'iOS 15 or iOS 16', '21.*|22.*'
+     fill = lambda name: (HERE / 'package' / name).read_text().replace('@ARCHITECTURE@', architecture).replace('@ROOT@', root).replace('@FIRMWARE@', firmware).replace('@SYSTEMS@', systems).replace('@DARWIN@', darwin).replace(
+diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
+index 999c3da..2d42368 100644
+--- a/tweak/ios17/build_compat.py
++++ b/tweak/ios17/build_compat.py
+@@ -93,6 +93,12 @@ MODULES = [
+     ('EncoreStoreKit26', ['../tweak/ios17/compat/StoreKit26.swift'], 'StoreKit', []),
+     ('EncoreSmall26', ['../tweak/ios17/compat/Small26.swift'], None, []),
+ ]
++# iOS 17.4 and later have some of what these declare. salvage.py leaves those declarations out, and the system's are used.
++NEWER = tuple(map(int, VERSION.split('.'))) >= (17, 4)
++MOVED = {'MarketplaceKit': 'EncoreMarketplace17', 'EncoreNfc17': 'EncoreNfc17', 'EncoreNfcScene17': 'EncoreNfcScene17',
++         'EncoreTranslationSeam': 'EncoreTranslationSeam', 'EncoreTranslationTask': 'EncoreTranslationTask'}
++moved = [(MOVED[n], s, a or n, f) for n, s, a, f in MODULES if NEWER and n in MOVED]
++if NEWER: MODULES = [m for m in MODULES if m[0] not in MOVED]
+ # Source -> the types in it that iOS 17.0 has.
+ DEDUPED = {
+     'missing/frameworks/Passkeys.swift': ('ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput', 'ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput'),
+@@ -166,12 +172,16 @@ SALVAGED = [
+       ('CoreTransferable', 'CoreTransferable'), ('Codable', 'Swift'), ('WebKitProxies', 'WebKit'), ('PassKitLater', 'PassKit'), ('FileTypes', 'UniformTypeIdentifiers'),
+       ('ShazamKit', 'ShazamKit'), ('Contacts', 'Contacts'))),
+ ]
++SALVAGED += moved
+ CSOURCES = ['mobile/LocalAuthPolicy.m', 'mobile/ControlTaps.m', 'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', '../tweak/ios17/compat/System26.m',
+             'missing/runtime/StringSpan.c', 'mobile/TaskLocalValues.c', 'mobile/BNNSGraph.c', 'mobile/MetalVersions.m', 'mobile/RetargetMetallib.cpp', 'mobile/HostHitTest.m', 'mobile/SystemGesture.c', 'missing/swiftui/Popover.c', 'missing/swiftui/Popover.s', '../tweak/ios17/compat/Period17.c', '../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/NewerSystem.c', 'mobile/ActivityKitRequest.s', 'missing/runtime/TaskEntries.c', 'missing/runtime/DeinitOnExecutor.c', 'missing/runtime/StartOnMainActor.c', '../tweak/ios17/compat/Glyph17.m', '../tweak/ios17/compat/WebCredentials17.m',
+             'missing/small/ToolPicker.m', 'mobile/AsyncIteratorThunk.s', 'mobile/AsyncIteratorThunkSize.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/NewerConstants.m', 'mobile/NewerFunctions.m',
+             'mobile/MissingFunctions.c', 'mobile/MissingFunctionThunks.s', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'missing/frameworks/Smaller.c',
+             'missing/runtime/Descriptors.s', 'runtime/compat.c', 'missing/uikit/UIKitClasses.m', 'missing/uikit/ServiceClasses.m', 'missing/uikit/AVClasses.m',
+             'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c', 'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', '../tweak/ios17/compat/WebCallback.m', '../tweak/ios17/compat/Traits17.m', '../tweak/ios17/compat/SearchTab17.m', '../tweak/ios17/compat/Resolvers17.s', '../tweak/ios17/compat/StaticArrays17.c', '../tweak/ios17/compat/Descriptors17.s', '../tweak/ios17/compat/ModelContainer17.s', '../tweak/ios17/compat/Finance17.c', '../tweak/ios17/compat/Encore17.c']
++if NEWER:       # these stand in for what iOS 17.4 brought
++    CSOURCES = [s for s in CSOURCES if Path(s).name not in ('WebCallback.m', 'Finance17.c')]
++    CLANG += ['-DENCORE_HAS_17_4']
+ # Linked whatever is wanted: they work by themselves.
+ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mobile/MissingFunctions.c', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'runtime/compat.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/AsyncIteratorThunk.s',
+           'mobile/AsyncIteratorThunkSize.c', 'mobile/MissingFunctionThunks.s', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', 'mobile/OSVersion.m',
+@@ -179,6 +189,7 @@ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mob
+           'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/MetalVersions.m',
+           '../tweak/ios17/compat/Period17.c',
+           '../tweak/ios17/compat/Encore17.c']
++if NEWER: ALWAYS.remove('../tweak/ios17/compat/WebCallback.m')
+ # Exported although iOS 17.0 has them (the reasons are in docs/REWRITE-IOS16.md), and the stand-ins the patcher names.
+ FORCED = ['_swift_getAssociatedTypeWitness', '_swift_getAssociatedConformanceWitness', '_swift_getTypeByMangledNameInContext',
+           '_swift_getTypeByMangledNameInContextInMetadataState', '_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF']
+@@ -187,7 +198,7 @@ FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().split
+ # SwiftData takes the entries of #Index and #Unique for properties (compat/SwiftData17.swift).
+ FORCED += ['_$s9SwiftData6SchemaC16PropertyMetadataV4name7keypath12defaultValue8metadataAESS_s10AnyKeyPathCypSgAA0cD0_pSgtcfC']
+ # Bank data, which FinanceKit has since iOS 17.4 (compat/Finance17.c).
+-FORCED += ['_$s10FinanceKit0A5StoreC15isDataAvailableySbAC0E4TypeOFZ']
++if not NEWER: FORCED += ['_$s10FinanceKit0A5StoreC15isDataAvailableySbAC0E4TypeOFZ']
+ # What our own function replaces although the system has one, which it calls itself (scripts/compat_symbols.py, shims/mobile/SystemGesture.c).
+ REPLACED = {'_$s7SwiftUI4ViewPAAE25encoreHighPriorityGesture_9includingQrqd___AA0G4MaskVtAA0G0Rd__lF' + end:
+             '_$s7SwiftUI4ViewPAAE19highPriorityGesture_9includingQrqd___AA0F4MaskVtAA0F0Rd__lF' + end for end in ('', 'QOMQ')}
+diff --git a/tweak/ios17/compat/WebCredentials17.m b/tweak/ios17/compat/WebCredentials17.m
+index 01e8d4f..5ed29ae 100644
+--- a/tweak/ios17/compat/WebCredentials17.m
++++ b/tweak/ios17/compat/WebCredentials17.m
+@@ -1,6 +1,7 @@
+ // ASAuthorizationWebBrowserPublicKeyCredentialManager (iOS 17.4), for browsers that offer the phone's passkeys: here always refused.
+ #import <Foundation/Foundation.h>
+ 
++#ifndef ENCORE_HAS_17_4      // iOS 17.4 has the class itself
+ enum { Denied = 1 };
+ __attribute__((objc_runtime_name("ASAuthorizationWebBrowserPublicKeyCredentialManager"))) @interface EncoreWebCredentials : NSObject
+ @end
+@@ -10,6 +11,7 @@ __attribute__((objc_runtime_name("ASAuthorizationWebBrowserPublicKeyCredentialMa
+ - (void)requestAuthorizationForPublicKeyCredentials:(void (^)(NSInteger))done { dispatch_async(dispatch_get_main_queue(), ^{ done(Denied); }); }
+ - (void)platformCredentialsForRelyingParty:(NSString *)party completionHandler:(void (^)(NSArray *))done { dispatch_async(dispatch_get_main_queue(), ^{ done(@[]); }); }
+ @end
++#endif
+ 
+ // ScrollTargetBehavior._updateEnvironment(_:context:), what SwiftUI does for a behaviour that has none of its own: nothing.
+ __attribute__((visibility("default"))) void encore_update_environment(void)
+diff --git a/tweak/ios17/parts.py b/tweak/ios17/parts.py
+index 016bba9..45b06f6 100644
+--- a/tweak/ios17/parts.py
++++ b/tweak/ios17/parts.py
+@@ -5,7 +5,7 @@ from pathlib import Path
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+ BUILD = ROOT / 'build/ios17'
+-SYSTEMS = ('17.0', '17.1', '17.2', '17.3')
++SYSTEMS = ('17.0', '17.1', '17.2', '17.3', '17.7')
+ NAMES = ('EncoreApps16.dylib', 'libswift_errno.dylib', 'libswift_stdio.dylib', 'libswift_signal.dylib')        # the first as the shims look for it
+ 
+ 
+diff --git a/tweak/ios17/reference.py b/tweak/ios17/reference.py
+index 3914e5b..b6a052b 100644
+--- a/tweak/ios17/reference.py
++++ b/tweak/ios17/reference.py
+@@ -46,6 +46,7 @@ def main():
+     link.symlink_to(folder)
+     stubs.OUT, stubs.wanted = here / 'tbds', public
+     cache = folder / 'dyld_shared_cache_arm64e'
++    if not cache.exists(): cache = folder / 'dyld_shared_cache_arm64'      # A10 and older, as the iPad 6
+     sys.argv = ['x', '--cache', str(cache)]
+     stubs.main()
+     images = sorted(stubs.dsc.Cache(str(cache)).by_path)
+diff --git a/tweak/ios17/repack.py b/tweak/ios17/repack.py
+new file mode 100644
+index 0000000..25ebcb9
+--- /dev/null
++++ b/tweak/ios17/repack.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++"""Add iOS 17.7 to the released rootless package without the inputs a full build needs.
++
++  repack.py <released iphoneos-arm64 .deb>      after reference.py and build_compat.py 17.7
++
++Rebuilds what checks the iOS version (encore-patch, the hooks, the control app), adds the 17.7 library and lists, and keeps the rest.
++"""
++import hashlib
++import io
++import re
++import shutil
++import subprocess
++import sys
++import tarfile
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++sys.path.insert(0, str(HERE.parent))
++import build  # noqa: E402
++from ios17 import parts  # noqa: E402
++
++ARCH, PREFIX = 'iphoneos-arm64', 'var/jb/'
++
++
++def members(deb):
++    """name -> contents of the ar archive a .deb is."""
++    raw, at, out = Path(deb).read_bytes(), 8, {}
++    assert raw[:8] == b'!<arch>\n', 'not a .deb'
++    while at < len(raw):
++        name, size = raw[at:at + 16].decode().strip().rstrip('/'), int(raw[at + 48:at + 58])
++        out[name] = raw[at + 60:at + 60 + size]
++        at += 60 + size + size % 2
++    return out
++
++
++def unpack(found, start):
++    name = next(n for n in found if n.startswith(start))
++    with tarfile.open(fileobj=io.BytesIO(found[name])) as tar:
++        out = {}
++        for m in tar.getmembers():
++            if m.isdir(): continue
++            assert m.isfile(), 'unexpected link in the package: ' + m.name
++            out[re.sub(r'^\./', '', m.name)] = (tar.extractfile(m).read(), m.mode)
++        return out
++
++
++def built():
++    """path in the package -> the program compiled from this tree."""
++    number, root = build.JAILBREAKS[ARCH][:2]
++    subprocess.run(['bash', str(HERE.parent / 'app/build_app.sh')], check=True)
++    minimum, kit = 0x0f0000, ('-framework', 'UIKit')      # as build.main()
++    out = {'usr/bin/encore-patch': build.device(build.PATCHER, ARCH + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=%d' % number,
++                                                entitlements=build.HERE / 'patcher/entitlements.plist', minimum=minimum)}
++    for folder, name, more in (('installer', 'EncoreInstaller', ('-lsqlite3',)), ('launch', 'EncoreLaunch', ()), ('cellular', 'EncoreCellular', ()),
++                               ('store', 'EncoreStore', (*kit, '-framework', 'QuartzCore', '-DENCORE_VERSION="%s"' % build.version()))):
++        out[build.TWEAKS + name + '.dylib'] = build.device([build.HERE / folder / (name + '.m')], '%s/%s.dylib' % (ARCH, name), '-dynamiclib',
++                                                           '-install_name', '%s/%s%s.dylib' % (root, build.TWEAKS, name), *more, architectures=('arm64', 'arm64e'), minimum=minimum)
++    app = build.ROOT / 'build/app/EncoreLite.app'
++    for p in app.rglob('*'):
++        if p.is_file() and not p.name.startswith('._'):
++            out['Applications/EncoreLite.app/' + str(p.relative_to(app))] = p
++    return out
++
++
++def library():
++    """The 17.7 library and lists, as ios17/parts.py packs them."""
++    parts.SYSTEMS = ('17.7',)
++    return {**parts.programs(True), **parts.texts(True)}
++
++
++def main():
++    found = members(sys.argv[1])
++    meta, files = unpack(found, 'control.tar'), unpack(found, 'data.tar')
++    control = meta['control'][0].decode()
++    assert 'Architecture: %s\n' % ARCH in control, 'give the rootless (iphoneos-arm64) package'
++    ours = (build.HERE / 'package/control').read_text()
++    version = re.search(r'^Version: (.*)$', ours, re.M)[1]
++    released = re.search(r'^Version: (.*)$', control, re.M)[1]
++    assert released == version.split('+')[0], 'released %s, but this tree is %s' % (released, version)
++    library_files = library()
++    for name, path in {**built(), **library_files}.items():
++        old = files.get(PREFIX + name)
++        mode = old[1] if old else 0o755 if name.endswith('.dylib') else 0o644
++        files[PREFIX + name] = (path.read_bytes(), mode)
++    preinst, mode = meta['preinst']
++    text, times = re.subn(rb'22\.\*\|23\.\[0-3\]\.\*', b'22.*|23.[0-36].*', preinst)
++    assert times == 1, 'the version check in preinst has changed'
++    meta['preinst'] = (text.replace(b' or iOS 17.0 to 17.3', b', iOS 17.0 to 17.3 or iOS 17.7'), mode)
++    size = sum(len(d) for d, _ in files.values()) // 1024
++    control = re.sub(r'(?m)^Version: .*$', 'Version: ' + version, control)
++    control = re.sub(r'(?m)^Installed-Size: .*$', 'Installed-Size: %d' % size, control)
++    meta['control'] = (control.encode(), 0o644)
++    meta['md5sums'] = (''.join('%s  %s\n' % (hashlib.md5(d).hexdigest(), n) for n, (d, _) in sorted(files.items())).encode(), 0o644)
++    out = build.OUT / ('dev.px86.encore-lite_%s_%s.deb' % (version, ARCH))
++    out.parent.mkdir(parents=True, exist_ok=True)
++    deb = b'!<arch>\n'
++    for name, data in (('debian-binary', b'2.0\n'), ('control.tar.xz', build.archive(meta)), ('data.tar.xz', build.archive(files))):
++        deb += ('%-16s%-12d%-6d%-6d%-8s%-10d`\n' % (name, build.TIME, 0, 0, '100644', len(data))).encode() + data + b'\n' * (len(data) % 2)
++    out.write_bytes(deb)
++    print(out)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tweak/ios17/system.h b/tweak/ios17/system.h
+index 208fef5..99d90d8 100644
+--- a/tweak/ios17/system.h
++++ b/tweak/ios17/system.h
+@@ -1,11 +1,11 @@
+ #pragma once
+-// iOS 17.0 to 17.3: a library for each of them, because each has some of what the one before lacks, and a type that is there twice breaks apps.
++// iOS 17.0 to 17.3 and 17.7 (experimental): a library for each of them, because each has some of what the one before lacks, and a type that is there twice breaks apps.
+ // Observation and Synchronization's neighbours are the system's own. The first is called as the shims look for it.
+ static const char *const kProvided17[] = {
+     "/usr/lib/EncoreApps16.dylib", "/usr/lib/swift/libswift_errno.dylib", "/usr/lib/swift/libswift_stdio.dylib", "/usr/lib/swift/libswift_signal.dylib",
+ };
+ static const ELSystem kSystem17 = {
+-    .major = 17, .oldestMinor = 0, .newestMinor = 3, .byMinor = true,
++    .major = 17, .oldestMinor = 0, .newestMinor = 7, .byMinor = true,
+     .provided = kProvided17, .providedCount = sizeof kProvided17 / sizeof *kProvided17,
+     // The section iOS 17's Swift reads an app's own conformance lookups from (newerHooks in ../patcher/rewrite.cpp).
+     .runtimeHooks = "__swift59_hooks",
+diff --git a/tweak/package/control b/tweak/package/control
+index 96b42b8..e64d39e 100644
+--- a/tweak/package/control
++++ b/tweak/package/control
+@@ -1,6 +1,6 @@
+ Package: dev.px86.encore-lite
+ Name: Encore Lite
+-Version: 0.6.2
++Version: 0.6.2+ios177
+ Architecture: @ARCHITECTURE@
+ Section: Tweaks
+ Maintainer: px86 <68357832+px86-dev@users.noreply.github.com>
+diff --git a/tweak/tests/firmware.py b/tweak/tests/firmware.py
+index bedf358..c625c0a 100644
+--- a/tweak/tests/firmware.py
++++ b/tweak/tests/firmware.py
+@@ -27,7 +27,7 @@ def check(architecture):
+         assert archive.getmember('./preinst').mode == 0o755
+     # Shell functions take precedence over commands in the jailbreak's PATH.
+     script = 'uname() { printf "%s\\n" "$RELEASE"; return "$STATUS"; }\n' + script
+-    supported = ['22.0.0', '22.3.0', '22.6.0'] + (['23.0.0', '23.1.0', '23.2.0', '23.3.0'] if build.JAILBREAKS[architecture][2] else [])
++    supported = ['22.0.0', '22.3.0', '22.6.0'] + (['23.0.0', '23.1.0', '23.2.0', '23.3.0', '23.6.0'] if build.JAILBREAKS[architecture][2] else [])
+     supported = ['21.0.0', '21.1.0', '21.6.0'] + supported
+     for release in ['', '20.6.0', '21.0.0', '21.1.0', '21.6.0', '22.0.0', '22.3.0', '22.6.0', '23.0.0', '23.1.0', '23.2.0', '23.3.0', '23.4.0', '23.6.0', '23.30.0', '24.1.0', '25.0.0', '26.0.0', '23.x']:
+         for status in (0, 1):
