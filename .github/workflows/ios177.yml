@@ -1,0 +1,65 @@
+name: iOS 17.7 package
+on:
+  workflow_dispatch:
+    inputs:
+      ipados:
+        description: iPadOS version on the iPad (17.7.x)
+        default: "17.7.10"
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Encore-Lite and add 17.7
+        run: |
+          git clone https://github.com/px86-dev/Encore-Lite.git src
+          git -C src checkout 9181ee88c5d39070447aa7d27b3681bd9aab25a5
+          git -C src apply "$GITHUB_WORKSPACE/ios177.patch"
+      - name: Tools
+        run: |
+          brew install ldid blacktop/tap/ipsw
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install numpy
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Swift sources
+        working-directory: src
+        run: bash scripts/modern/swiftrt/fetch_sources.sh
+      - name: Read iOS from Apple's firmware
+        working-directory: src
+        env:
+          IPADOS: ${{ inputs.ipados }}
+        run: |
+          read_system() {   # name in the tree, device, version, architecture
+            url=$(ipsw download ipsw --device "$2" --version "$3" --urls | head -1)
+            test -n "$url"
+            dir="$RUNNER_TEMP/cache-$1"
+            mkdir -p "$dir"
+            ipsw extract --dyld --dyld-arch "$4" --remote "$url" --output "$dir"
+            main=$(find "$dir" -name "dyld_shared_cache_$4" | head -1)
+            python3 tweak/ios17/reference.py "$1" "$(dirname "$main")"
+            rm -rf "$dir"
+          }
+          read_system 17.7 iPad7,5 "$IPADOS" arm64
+          read_system 18.6 iPhone12,1 18.6 arm64e
+      - name: Build the 17.7 library
+        working-directory: src
+        shell: bash
+        run: python3 tweak/ios17/build_compat.py 17.7 2>&1 | tee build-17.7.log
+      - name: Repack the released package
+        working-directory: src
+        run: |
+          repo=https://repo.px86.dev
+          version=$(awk '/^Version:/ {sub(/\+.*/, "", $2); print $2}' tweak/package/control)
+          file=$(curl -fsSL "$repo/Packages" | awk '/^Filename: / {print $2}' |
+                 grep -F "dev.px86.encore-lite_${version}_iphoneos-arm64.deb" | head -1)
+          test -n "$file"
+          curl -fsSL "$repo/${file#./}" -o "$RUNNER_TEMP/released.deb"
+          python3 tweak/ios17/repack.py "$RUNNER_TEMP/released.deb"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: encore-lite-ios177
+          path: |
+            src/build/tweak/*.deb
+            src/build-17.7.log
