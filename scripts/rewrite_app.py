@@ -47,7 +47,7 @@ LOCAL = os.path.join(ROOT, 'local')
 # the compat library / device shim. Every unresolved import from these leaves
 # is considered missing on iOS 16.
 UNMAPPED_LIBS = {'libswiftObservation', 'MarketplaceKit', 'Symbols',
-                 'libswiftSynchronization', 'libswift_errno', 'libswift_stdio',
+                 'libswiftSynchronization', 'libswiftCompatibilitySpan', 'libswift_errno', 'libswift_stdio',
                  'libswift_signal'}
 
 # Symbols the split Darwin overlay libraries (libswift_errno/_stdio/_signal, installed on
@@ -390,7 +390,11 @@ RENAMED_IMPORTS = {
 PERCEPTION = {'Perception', 'PerceptionCore'}
 
 
+PLATFORM_ASKS, PLATFORM_ANSWERS = '___isPlatformVersionAtLeast', '_encore_platform_at_least'
 SECTION_CREATE = '_$s7SwiftUI7SectionV6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ'
+
+
+NEWER_TYPES = {'_$s7SwiftUI24_TagTraitWritingModifierVMa', '_$s7SwiftUI14_TaskModifier2VMa', '_$s7SwiftUI19_TaskValueModifier2VMa'}
 
 
 def contains_introspect(data):
@@ -541,14 +545,17 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
         # iOS 18 split SwiftUI in two. Xcode links the half through the whole, other tools name it directly.
         if macho.lib_leaf(path) == 'SwiftUICore' and name in ios16_exports(SWIFTUI):
             return SWIFTUI
-        return ios16_overlay_provider(name)
+        # What moved to another library that the program loads too (NSPort and NSMachPort, before iOS 16).
+        return ios16_overlay_provider(name) or next(
+            (lib for lib in ord_libs if not name.startswith('_$s') and lib not in (path, compat_path)
+             and lib.startswith(('/System/', '/usr/lib/')) and name in ios16_exports(lib)), None)
 
     needs_swiftui = False
     for ent in entries:
         prov = moved_provider(ent)
         if prov == SWIFTUI:
             needs_swiftui = True
-        elif prov and overlay_leaf_for_library(prov) not in reexport_overlays:
+        elif prov and overlay_leaf_for_library(prov) and overlay_leaf_for_library(prov) not in reexport_overlays:
             direct_overlays.add(overlay_leaf_for_library(prov))
 
     desired_libs = [compat_path]
@@ -583,15 +590,18 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
         struct.pack_into('<II', data, 16, ncmds + len(added_paths),
                          sizeofcmds + len(lc_block))
 
-    own_name, off = None, 32                                 # this library's own name
+    own_name, off, built_for = None, 32, 0                   # this library's own name
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from('<II', original, off)
         if cmd == 0xD:
             start = off + struct.unpack_from('<I', original, off + 8)[0]
             own_name = macho.lib_leaf(original[start:original.index(b'\0', start)].decode('utf-8', 'replace'))
+        elif cmd == 0x32:                                    # LC_BUILD_VERSION
+            built_for = struct.unpack_from('<I', original, off + 12)[0] >> 16
         off += cmdsize
     # SwiftUI's own code for a Section, compiled into this program, asks for the version too (Availability.c).
-    makes_sections = any(e['name'] == SECTION_CREATE for e in entries)
+    # In one for iOS 26 also its code for tag(_:) and task(name:).
+    asks_itself = any(e['name'] == SECTION_CREATE or built_for >= 26 and e['name'] in NEWER_TYPES for e in entries)
     # Imports the compat library wraps under a shorter name of its own: rename in place, then bind it there.
     for ent in entries:
         replacement = RENAMED_IMPORTS.get(ent['name']) if ent['fmt'] != 4 else None
@@ -599,7 +609,7 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
         # newer SwiftUI that does not exist, while a widget's fallback loses the margins and background iOS 17 gave it.
         if ent['name'] == '__availability_version_check' and compat_path.endswith('/EncoreApps16.dylib') and not widget:
             replacement = '_encore_observation_check' if own_name in PERCEPTION else \
-                '_encore_perception_check' if makes_sections or contains_perception(original) or contains_introspect(original) else None
+                '_encore_perception_check' if asks_itself or contains_perception(original) or contains_introspect(original) else None
         if replacement and replacement in exports:
             start = ent['name_offset']
             data[start:start + len(ent['name'])] = replacement.encode().ljust(len(ent['name']), b'\0')
@@ -607,6 +617,15 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
             forced = forced | {replacement}
 
     hits = collections.Counter()
+    # clang's function that asks for the version, where the program leaves it to iOS: swift-perception made the wrong registrar (Chick-fil-A).
+    if PLATFORM_ANSWERS in exports and (asks_itself or contains_perception(original) or contains_introspect(original)):
+        for ent in macho.parse_imports(data)['entries']:
+            if ent['name'] == PLATFORM_ASKS:
+                start = ent['name_offset']
+                data[start:start + len(PLATFORM_ASKS)] = PLATFORM_ANSWERS.encode().ljust(len(PLATFORM_ASKS), b'\0')
+                macho.set_import_ordinal(data, ent, compat_ord)
+                hits['platform'] += 1
+
     weak_missing = collections.Counter()
     weak_desc = []
     rehomed = []
@@ -619,6 +638,10 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
                 and ent['name'] in SPLIT_OVERLAY_SYMBOLS):
             if ent['weak']:
                 macho.set_import_strong(data, ent)   # undo a demotion by an earlier run
+            continue
+        if ent['name'] in forced and ent['name'] in exports:     # also a weak one: iOS 16 has a type called Tab too (Coursera)
+            macho.set_import_ordinal(data, ent, compat_ord)
+            hits[ent['leaf'] + '-forced'] += 1
             continue
         if ent['weak']:
             # A weak system import that iOS 16 lacks. Prefer the host's Swift overlay on iOS 15.6,
@@ -658,10 +681,6 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
             else:
                 macho.set_import_weak(data, ent)
             rehomed.append(name)
-            continue
-        if name in forced and name in exports:
-            macho.set_import_ordinal(data, ent, compat_ord)
-            hits[leaf + '-forced'] += 1
             continue
         in_overlay = leaf in overlay_symbols and name in overlay_symbols[leaf]
         lib_path = ord_libs[ent['libord'] - 1]

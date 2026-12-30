@@ -34,6 +34,7 @@ MODULES = [
     ('EncoreAsyncDefault', ['mobile/AsyncIteratorNext.swift'], None, []),
     ('EncoreAsyncNext', ['missing/runtime/AsyncNext.swift'], None, []),
     ('EncoreContinuations', ['mobile/Continuations.swift'], None, []),
+    ('EncoreLockFlags', ['missing/runtime/LockFlags.swift'], 'os', []),
     ('EncoreCodable128', ['missing/runtime/CodableInt128.swift'], 'Swift', []),
     ('EncoreCurrency', ['missing/runtime/CurrencyNotation.swift'], None, []),
     ('EncoreTaskExecutors', ['missing/runtime/TaskExecutors.swift'], 'Swift', ['-Xfrontend', '-enable-builtin-module']),
@@ -92,6 +93,7 @@ MODULES = [
     ('EncoreStringSpan', ['missing/runtime/StringSpan.swift'], None, []),
     ('EncoreStoreKit26', ['../tweak/ios17/compat/StoreKit26.swift'], 'StoreKit', []),
     ('EncoreSmall26', ['../tweak/ios17/compat/Small26.swift'], None, []),
+    ('EncoreLineHeight', ['../tweak/ios17/compat/LineHeight26.swift'], 'CoreText', ['-enable-experimental-feature', 'ModuleSelector']),
 ]
 # Source -> the types in it that iOS 17.0 has.
 DEDUPED = {
@@ -138,7 +140,7 @@ SALVAGED = [
     ('EncoreStoreKitMore', ['missing/storeui/StoreKitMore.swift'], 'StoreKit', []),
     ('EncoreMapKitMissing', ['missing/swiftui/MapKitContent.swift'], '_MapKit_SwiftUI', []),
     ('EncoreMore17', ['../tweak/ios17/compat/More17.swift'], 'SwiftUI', []),
-    ('EncoreGlass', ['../tweak/ios17/compat/Glass17.swift', 'missing/swiftui/Corners26.swift'], 'SwiftUI', []),
+    ('EncoreGlass', ['../tweak/ios17/compat/Glass17.swift', '../tweak/ios17/compat/Text26.swift', 'missing/swiftui/Corners26.swift'], 'SwiftUI', ['-enable-experimental-feature', 'ModuleSelector']),
     ('EncoreCorners', ['missing/uikit/Corners26.swift'], 'UIKit', []),
     ('EncoreSpeech', ['missing/frameworks/Speech26.swift'], 'Speech', []),
     ('EncoreIntents26', ['missing/frameworks/Intents26.swift'], 'AppIntents', []),
@@ -166,14 +168,14 @@ SALVAGED = [
       ('CoreTransferable', 'CoreTransferable'), ('Codable', 'Swift'), ('WebKitProxies', 'WebKit'), ('PassKitLater', 'PassKit'), ('FileTypes', 'UniformTypeIdentifiers'),
       ('ShazamKit', 'ShazamKit'), ('Contacts', 'Contacts'))),
 ]
-CSOURCES = ['mobile/LocalAuthPolicy.m', 'mobile/ControlTaps.m', 'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', '../tweak/ios17/compat/System26.m',
+CSOURCES = ['mobile/LocalAuthPolicy.m', 'mobile/ControlTaps.m', 'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', 'mobile/KernelGuards.c', '../tweak/ios17/compat/System26.m',
             'missing/runtime/StringSpan.c', 'mobile/TaskLocalValues.c', 'mobile/BNNSGraph.c', 'mobile/MetalVersions.m', 'mobile/RetargetMetallib.cpp', 'mobile/HostHitTest.m', 'mobile/SystemGesture.c', 'missing/swiftui/Popover.c', 'missing/swiftui/Popover.s', '../tweak/ios17/compat/Period17.c', '../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/NewerSystem.c', 'mobile/ActivityKitRequest.s', 'missing/runtime/TaskEntries.c', 'missing/runtime/DeinitOnExecutor.c', 'missing/runtime/StartOnMainActor.c', '../tweak/ios17/compat/Glyph17.m', '../tweak/ios17/compat/WebCredentials17.m',
             'missing/small/ToolPicker.m', 'mobile/AsyncIteratorThunk.s', 'mobile/AsyncIteratorThunkSize.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/NewerConstants.m', 'mobile/NewerFunctions.m',
             'mobile/MissingFunctions.c', 'mobile/MissingFunctionThunks.s', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'missing/frameworks/Smaller.c',
             'missing/runtime/Descriptors.s', 'runtime/compat.c', 'missing/uikit/UIKitClasses.m', 'missing/uikit/ServiceClasses.m', 'missing/uikit/AVClasses.m',
             'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c', 'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', '../tweak/ios17/compat/WebCallback.m', '../tweak/ios17/compat/Traits17.m', '../tweak/ios17/compat/SearchTab17.m', '../tweak/ios17/compat/Resolvers17.s', '../tweak/ios17/compat/StaticArrays17.c', '../tweak/ios17/compat/Descriptors17.s', '../tweak/ios17/compat/ModelContainer17.s', '../tweak/ios17/compat/Finance17.c', '../tweak/ios17/compat/Encore17.c']
 # Linked whatever is wanted: they work by themselves.
-ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mobile/MissingFunctions.c', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'runtime/compat.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/AsyncIteratorThunk.s',
+ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mobile/KernelGuards.c', 'mobile/MissingFunctions.c', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'runtime/compat.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/AsyncIteratorThunk.s',
           'mobile/AsyncIteratorThunkSize.c', 'mobile/MissingFunctionThunks.s', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', 'mobile/OSVersion.m',
           '../tweak/ios17/compat/WebCallback.m', '../tweak/ios17/compat/Traits17.m', 'mobile/LocalAuthPolicy.m', 'mobile/HostHitTest.m', 'mobile/ControlTaps.m', 'mobile/SystemGesture.c',
           'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/MetalVersions.m',
@@ -181,7 +183,8 @@ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mob
           '../tweak/ios17/compat/Encore17.c']
 # Exported although iOS 17.0 has them (the reasons are in docs/REWRITE-IOS16.md), and the stand-ins the patcher names.
 FORCED = ['_swift_getAssociatedTypeWitness', '_swift_getAssociatedConformanceWitness', '_swift_getTypeByMangledNameInContext',
-          '_swift_getTypeByMangledNameInContextInMetadataState', '_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF']
+          '_swift_getTypeByMangledNameInContextInMetadataState', '_swift_getTypeByMangledNameInContext2',
+          '_swift_getTypeByMangledNameInContextInMetadataState2', '_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF']
 # iOS 17.0's SwiftUI has a type of its own called Tab.
 FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().splitlines() if l.startswith('_$s7SwiftUI3TabV')]
 # SwiftData takes the entries of #Index and #Unique for properties (compat/SwiftData17.swift).
@@ -346,7 +349,7 @@ def main():
                 objects[name] = out
                 print('salvaged', name, count, 'names;', left_out, 'declarations left out')
     views = OUT / 'EncoreViews_own.o'; views.write_bytes(objects['EncoreViews'].read_bytes()); objects['EncoreViews'] = views      # the other is kept for next time
-    compat_symbols.keep_system_names(views)
+    compat_symbols.keep_system_names(views, compat_symbols.SYSTEM_NAMES['views.o'])
     aliases = dict(reversed(l.split()) for l in (SHIMS / 'mobile/aliases.txt').read_text().splitlines() if l.strip())      # source -> name
     # Our type for a variadic one of iOS 18, under its names (compat/Resolvers17.s has the function that goes with it).
     ours, theirs = '_$s10AppIntents27EncoreResolverSpecificationV', '_$s10AppIntents28ResolverSpecificationBuilderO0D0V'

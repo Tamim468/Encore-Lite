@@ -799,7 +799,8 @@ bool readable(const void *address, void *out, size_t size) {
 // The std::function's lambda captures a pointer to the runtime's SubstGenericParametersFromMetadata
 // {uint32 kind, context descriptor, generic arguments}. That is what both ordinary lookups and the requirement check
 // of a conditional conformance pass (the latter with an unrelated argument vector). Other captures fail these tests.
-// Returns the arguments if the context is pack-generic.
+// Returns the arguments if the context is pack-generic. iOS 15 (Swift 5.5 and 5.6) begins it with `bool sourceIsMetadata`, so the
+// ordinary case is 1 there and the rest of the word is padding; iOS 16 with an enum in which it is 0 (issue 194).
 const ContextDescriptor *packContext(const void *callback, const void *const *&args) {
   if (!callback) return nullptr;
   auto function = *(const char *const *)((const char *)callback + 0x18);   // std::function::__f_
@@ -812,7 +813,12 @@ const ContextDescriptor *packContext(const void *callback, const void *const *&a
   if ((address & 7) || address < top - pthread_get_stacksize_np(pthread_self()) || address > top - sizeof source)
     return nullptr;
   memcpy(&source, capture, sizeof source);
-  if (source.kind != 0 || !source.context || ((uintptr_t)source.context & 3) || !source.args) return nullptr;
+#ifdef ENCORE_IOS15
+  bool metadata = (source.kind & 0xff) == 1;
+#else
+  bool metadata = source.kind == 0;
+#endif
+  if (!metadata || !source.context || ((uintptr_t)source.context & 3) || !source.args) return nullptr;
   // Reading safely takes the kernel, on every lookup; the same few hundred contexts come again and again.
   static std::atomic<uintptr_t> seen[2048];         // a context without packs
   auto &slot = seen[((uintptr_t)source.context >> 2 ^ (uintptr_t)source.context >> 13) % 2048];

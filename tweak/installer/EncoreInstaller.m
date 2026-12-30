@@ -194,6 +194,18 @@ static NSURLRequest *withStoreVersion(NSURLRequest *request) {
     return copy;
 }
 
+// A purchase that Apple answers with a question (the payment sheet for an app this account never had) is sent again once the user agreed. That request
+// is composed anew, with the phone's own iOS, and goes straight to the method the two others end in: Apple showed the sheet for an app for iOS 26 and
+// then refused it ("requires iOS 26.0"; Hermes Agent, 29 December). Only purchases: a list that is asked for with the truth has to stay that way.
+static void hookRetry(Class session) {
+    SEL s = sel_registerName("dataTaskWithRequest:signpostID:completionHandler:");
+    __block IMP old = NULL;
+    old = hook(session, sel_getName(s), ^id(id self, NSURLRequest *request, unsigned long long signpost, id handler) {
+        if ([request.URL.absoluteString containsString:@"buyProduct"]) request = withStoreVersion(request);
+        return ((id (*)(id, SEL, id, unsigned long long, id))old)(self, s, request, signpost, handler);
+    });
+}
+
 // The version has to be the device's own (AMSDevice), not only what the purchase says: with pull request 134, which changed only the requests for
 // purchases and updates, the App Store refused every app for iOS 18 ("requires iOS 18.0 or later"; Strava, 28 December).
 static void hookStore(void) {
@@ -223,6 +235,7 @@ static void hookStore(void) {
             return ((id (*)(id, SEL, id))old)(self, s, withStoreVersion(request));
         });
     }
+    hookRetry(session);
     {   // It makes the task later, on a queue of its own, with the first of the two above.
         SEL s = sel_registerName("dataTaskPromiseWithRequest:");
         __block IMP old = NULL;

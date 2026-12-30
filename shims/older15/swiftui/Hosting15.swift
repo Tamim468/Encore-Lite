@@ -71,7 +71,10 @@ extension UIHostingConfiguration where Background == EmptyView {
         var responder: UIResponder? = next
         while let current = responder, !(current is UIViewController) { responder = current.next }
         if window == nil { host.willMove(toParent: nil); host.removeFromParent() }
-        else if let parent = responder as? UIViewController, host.parent !== parent { parent.addChild(host); host.didMove(toParent: parent) }
+        // In a bar the nearest one is the navigation controller, and for that a child is the next page: Perplexity's home was gone, with the title in its place.
+        // The controller then goes without a parent, which UIKit allows.
+        else if let parent = responder as? UIViewController, host.parent !== parent, !(parent is UINavigationController), !(parent is UITabBarController),
+                !(parent is UISplitViewController), !(parent is UIPageViewController) { parent.addChild(host); host.didMove(toParent: parent) }
     }
     // The size the content wants by itself, or for a width. What takes any height (a color, a spacer) has the height it wants by itself.
     private func wanted(_ width: CGFloat?) -> CGSize {

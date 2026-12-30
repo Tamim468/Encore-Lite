@@ -34,12 +34,20 @@ def main():
     jobs.append(('update list', ['update_list.py']))
     jobs.append(('IPA files', ['ipa_files.py']))
     jobs.append(('iOS 17', ['system17.py']))
+    jobs.append(('decryption and text', ['decrypt_and_text.py']))
     jobs += [('classic ' + app, ['classic_fixups.py', str(HERE.parents[1] / 'local/rewrite' / app / 'decrypted')])
              for app in ('com.airbnb.app', 'com.ubercab.UberClient', 'com.duolingo.DuolingoMobile', 'com.getdropbox.Dropbox')]
     jobs.append(('extension stand-ins', ['extension_standins.py']))
     jobs += [('renames', ['renames.py'])] + [('standalone ' + app, ['standalone.py', app]) for app in STANDALONE]
     jobs += [('%s %s' % (name, app), [*command, app]) for app in APPS for name, command in each]
     jobs.append(('unavailable', ['unavailable.py']))
+    jobs.append(('left out by the store', ['left_out.py']))
+    jobs.append(('a library without symbols', ['no_symbols.py']))
+    jobs.append(('to_chars', ['to_chars.py']))
+    jobs.append(('names that moved', ['moved_names.py']))
+    jobs.append(('caches of generic types', ['generic_caches.py']))
+    jobs.append(('fields without a name', ['nameless_fields.py']))
+    jobs.append(('a question asked elsewhere', ['asked_elsewhere.py']))
 
     def run(job):
         name, command = job

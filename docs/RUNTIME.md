@@ -624,3 +624,84 @@ Found for 0.4.13:
 What is missing or different: `Section(isExpanded:)` is always open, SwiftData has no iCloud sync or history,
 `SubscriptionStoreView(groupID:)` shows only plans the app has asked for or the person has bought, zoom transitions and the glass of iOS 26 do nothing, text renderers draw plain text, the
 photo picker is always a sheet, map features cannot be selected, and plots of a function do not exist.
+
+Found for 0.6.4:
+
+- `Font.scaled(by:)` (iOS 26) had a stand-in that returned zero. A `Font` is one reference, so that was a font with nothing in it, and SwiftUI ended
+  comparing it with another (`FontKey`, address 0 below `AGGraphGetValue`): Hermes Agent, two seconds after it opened. It is a real font now, of the size
+  it has at that moment, in `tweak/ios17/compat/Text26.swift`, with `Font.resolve(in:)`, `View.lineHeight`, a `TextField` with a
+  `LocalizedStringResource` and the `TextEditor` for an `AttributedString`. iOS 15, 16 and 17 build the same file; `scripts/test_text26.sh` runs it on a Mac.
+- `OutputSpan`, the collections of `enumerated()`, `EntityProperty(identifier:title:getter:)`, `introductoryOfferEligibility(compactJWS:)` and
+  `CADynamicRangeHigh` were missing too. Nothing had come as far as to need them.
+
+Found for 0.6.5:
+
+- **The App Store leaves out Swift's Span library.** An app for older systems brings `libswiftCompatibilitySpan.dylib`, and the App Store thins that away for a
+  phone that reports iOS 26 or later, which ours do since 0.6.0. The app then ends in dyld ("Library not loaded: @rpath/libswiftCompatibilitySpan.dylib":
+  Gemini, Grok, ChatGPT and its widgets, Ferry in issue 199). When the app does not have the file, the patcher sends those imports to `EncoreApps16`, which
+  has the whole family (`shims/missing/runtime/Span26.swift`), and makes the load weak. An app that iOS could open otherwise is patched for this as well.
+- **Names in `forced.txt` count for weak imports too.** An app that links all of SwiftUI weakly got iOS 16's own private type called `Tab`, with our
+  functions for it: the content of a tab was looked for at the wrong address (Coursera, `swift_retain` below `Tab._identifiedView`).
+- **Names of Objective-C protocols without a function hook.** `tests/mobile/ProtocolPaths.swift` with `/private/var/tmp/encore-no-hooks`: `any SomeProtocol` was
+  16 bytes long, one word too many, because the runtime took our description for one of a Swift protocol. Such a protocol is written by its name now, as
+  older compilers did, unless the name has substitutions, which would count differently then.
+
+## What 0.6.6 adds, from 120 more apps
+
+- **iOS 15.0 to 15.3 read no newer type name at all.** Everything in `compat.c` that repairs names hangs on `swift_getTypeByMangledName`, and libswiftCore exports that
+  only since iOS 15.4. Claude, Gemini, LINUX DO, Twitch and Waze ended there (issues 205, 206, 208, 212 and 218). `enc_type_by_name` takes what the three exported
+  functions around it call first; compared with the files of 15.0, 15.2, 15.3.1, 15.4.1 and 15.8. To see it on a newer phone, blank the name in the library:
+  Claude then ends with the frames of issue 206. `tests/mobile/HiddenLookup.c`.
+- **iOS 15's substitution object begins with a bool** (issue 194), so a lookup from a context with packs was not known as one (`packContext` in `lookup.cpp`).
+- **Types with parameter packs without a function hook.** The app's calls and the library's own of `swift_getGenericMetadata` and `swift_getWitnessTable` lead to
+  `packs.cpp` through `forced.txt`. That was so for exported apps only: on RootHide, LINUX DO ended for `Predicate<...>`, whose count of 1 was read as a type.
+- **`any P<X>.Type`** has the same description as `any P<X>` but for its kind, and holds two words, not five (LINE). `any (~Copyable & ~Escapable)` is `Any` (CNBC, NBC
+  Sports). `tests/mobile/ExistentialNames.c`.
+- **Our own views without a conformance.** `SystemGesture.c` gives the library SwiftUI's own `highPriorityGesture` and `drawingGroup` back. The linker read the
+  description of the result from the code, past the slot that is put right, and `swift_getOpaqueTypeConformance` answered nothing (Waze on iOS 15).
+  `build_mobile.py` checks that it is read from the `__got`, and `compat_symbols.check_system_names()` that the object that has the replacement was renamed. Without
+  that it asks for its own replacement and SwiftUI goes down without end: three functions in turn and nothing of ours in the crash report (ChatGPT, McDonald's,
+  JetBlue, Airbnb).
+- **An enum that iOS lacks** is asked which case a value has. The empty tuple, which stands for any missing type, has no function for that, and the call went into the
+  data behind it (Clear's widget, `NWPath.LinkQuality`). `MissingFunctions.c` gives enums a description that answers with a case nobody has.
+- **Shader effects in a drawing group** (issue 217): a group is painted without the screen, where a `UIView` becomes a yellow sign. The effects are pictures in there.
+- **`Section.create`** is taken in the layout of iOS 17 also when the app links it like any other function (issues 198 and 215).
+- **`FoundationModels`** (iOS 26) is there on iOS 15 and 16 and says that this iPhone has no model (Moss & Stone, issue 215). `inert_module.py` writes it.
+- **The kernel ends whoever makes a mistake with memory or ports**, if it counts as part of iOS, and `platform-application`, which changed apps are signed with, makes an
+  app count as that. An App Store app only gets an error. `vm_deallocate` over a gap ended Quora after a second and PorscheCN after six (issue 118), a reply that does not
+  fit ended Netflix. Quora left no crash report: Crashlytics takes the exception, and iOS calls the end voluntary. Its own record is in the app's
+  `Library/Caches/com.crashlytics.data`. `KernelGuards.h` turns this off for the app, in the library and in `EncoreUIKit16`, which starts before the app's own libraries.
+- **`tag(_:)` and `task(name:)` in apps for iOS 26.** SwiftUI's code for them is compiled into the app and chooses between a new type and the old ones. In an app for iOS 26
+  the choice is made when it is compiled, but the function that tells the type of the result still asks for the version when the app runs, and was told the truth: a value of
+  the new type was read as the old one. AFM Sandbox ended, and tags of tabs and pickers came from the wrong place. `in_newer_type` in `Availability.c` says yes there, for
+  programs whose own `LC_BUILD_VERSION` says so. `_TaskModifier2` also has the fields of `_TaskModifier` now.
+- **`SpatialEventGesture`** (iOS 18, one touch) for Meniscus, **`OSAllocatedUnfairLockFlags`** (iOS 18) for Netflix.
+- **A scroll view's own recognizer** as a `UIGestureRecognizerRepresentable` keeps its delegate and its place; UIKit throws otherwise (Claude, issue 227).
+- **More without hooks** (RootHide with injection off, exported apps). A name with an Objective-C protocol went to iOS with a synthetic Swift protocol in it, whose place for a
+  witness table only a hook took away again: tuples with such a value were read from the wrong place (Waze, Uber). `enc_hook_type_by_name` gives those names to
+  `lookup.cpp`, which knows the protocols, and `enc_spell_words` writes abbreviated words out where a protocol is spelled. Fields without a name
+  (`-disable-reflection-names`: bitchat, LINUX DO, Muse; issue 173) get an empty one from the patcher there (`encore_name_fields`), since `Mirror` shows it.
+- **A question is not a message.** `AppSelectorGaps.m` gives messages that the system lacks a target that answers nothing. GOAT's Embrace SDK asks delegates for that target
+  itself, to learn whether they pass a message on: on iOS 15 every one of them did, the challenge of each connection went nowhere, and no request ended. Only
+  CoreFoundation's `___forwarding___` gets the target now. `tests/mobile/ForwardQuery.m`.
+- **SwiftUI in a navigation bar on iOS 15** (`UIHostingConfiguration`, `Hosting15.swift`): the nearest view controller is the navigation controller there, and a child of that is its
+  next page. Perplexity's home was gone.
+- **The watt** is unknown to iOS 15's HealthKit, which throws: a joule in a second there (Muse, issue 220).
+- **`forwardsItself` asks once.** GOAT's Embrace SDK wraps the delegate of a `URLSession` and asks for its target while we ask it.
+- **`std::to_chars`** for floating point (iOS 16.3), `UICommand` with a subtitle, `SerialExecutor.asUnownedSerialExecutor`, `UITextSelectionDisplayInteraction` (Termius,
+  issues 168 and 177), and on iOS 15 `UIImage` with a variable value and `UIBarButtonItem` with a target and a menu.
+
+In the patcher:
+
+- **A cache was written over a constant.** `encore_give_caches` finds conformances by what they are made of, and took `{20, 41}` for one: MyChart then asked for
+  petabytes for its list. The function in it has to be code now. The size of the table says nothing: it is 0 in nine of ten real ones, where the table is as large as
+  the protocol says, and a first version of this check left those out (Claude ended on iOS 15). `tweak/tests/generic_caches.py`.
+- **Names that moved.** `NSPort` and `NSMachPort` are in CoreFoundation since iOS 16. They were nothing on iOS 15, where Foundation has them, and nine of 28 apps had threads
+  without a run loop. A name is taken from whichever library of the app has it. `tweak/tests/moved_names.py`.
+- **A question asked elsewhere.** An app may leave clang's `___isPlatformVersionAtLeast` to iOS, which tells the truth. With swift-perception in it, the program made one
+  registrar and expected another (Chick-fil-A). That import goes to `encore_platform_at_least`, which answers by who asks. `tweak/tests/asked_elsewhere.py`.
+- **Protected libraries** (`libloader` in VRChat and Marriott, issues 119 and 87) have no symbols, exports behind the place for their names, pointers to weak symbols they do
+  not export, and decoys among their lazy imports. They survive patching and signing now; both apps are stopped by that protection itself afterwards.
+- **Universal frameworks** (armv7 beside arm64) are decrypted without starting the app (ESPN Fantasy).
+- **RootHide's files** in an app's folder (`.jbroot`, `.original`, `.tweaked`) are not the app's (issue 160).
+- `(optional)` in the log tells what an app can do without. The rest, counted over many apps, is what to write next.

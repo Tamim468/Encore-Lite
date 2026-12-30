@@ -2,6 +2,7 @@
 """The libraries in the finished packages belong together: each one finds what it needs in the EncoreApps16 it is installed with.
 
 0.6.0 had iOS 15's companions beside iOS 16's EncoreApps16 (rootless, RootHide): every app with Synchronization stopped at launch.
+And what is loaded into iOS's own programs on an A12 or later has no signed class data, which iOS 15.0 crashes on (0.6.0 to 0.6.2).
 
   packages.py [PACKAGE ...]       default: the three of the version in package/control
 """
@@ -32,7 +33,7 @@ def unpack(deb, folder):
     size = int(data[at + 48:at + 58])
     with tarfile.open(fileobj=io.BytesIO(data[at + 60:at + 60 + size]), mode='r:xz') as tar:
         for entry in tar:
-            if entry.isfile() and Path(entry.name).name in COMPANIONS | {NAME}:
+            if entry.isfile() and (Path(entry.name).name in COMPANIONS | {NAME} or '/DynamicLibraries/' in entry.name and entry.name.endswith('.dylib')):
                 out = folder / entry.name.lstrip('./')
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(tar.extractfile(entry).read())
@@ -48,12 +49,25 @@ def uuid(library):
     return tool('dwarfdump', '--uuid', library).split()[1]
 
 
+def signed_classes(library):
+    """Whether the arm64e part says that its class data is signed (bit 4 of the image info), or has such a pointer."""
+    info = [line.split() for segment in ('__DATA_CONST', '__DATA')
+            for line in tool('otool', '-arch', 'arm64e', '-s', segment, '__objc_imageinfo', library).splitlines()]
+    marks = [int(words[2], 16) for words in info if len(words) == 3 and len(words[0]) == 16]
+    return any(mark & 0x10 for mark in marks) or 'div=0x61F8' in tool('xcrun', 'dyld_info', '-arch', 'arm64e', '-fixups', library)
+
+
 def check(deb):
     problems, looked = [], 0
     with tempfile.TemporaryDirectory() as t:
         folder = Path(t)
         unpack(deb, folder)
-        libraries = [p for p in folder.rglob('*') if p.is_file()]
+        hooks = [p for p in folder.rglob('*') if p.is_file() and p.parent.name == 'DynamicLibraries']
+        newer = [p for p in hooks if 'arm64e' in tool('lipo', '-archs', p).split()]
+        if not {'EncoreLaunch.dylib', 'EncoreStore.dylib', 'EncoreInstaller.dylib'} <= {p.name for p in newer}:
+            problems.append(deb.name + ': a hook is missing for the A12 and later')
+        problems += ['%s: %s has signed class data, which iOS 15.0 crashes on' % (deb.name, p.name) for p in newer if signed_classes(p)]
+        libraries = [p for p in folder.rglob('*') if p.is_file() and p not in hooks]
         for system, sources in (('15', ios15.LIBRARIES.values()), ('16', ios16.LIBRARIES.values())):
             mine = {p.name: p for p in libraries if (p.parent.name == '15') == (system == '15') and not p.parent.name.startswith('17')}
             exports = {line.split()[-1] for line in tool('nm', '-gU', mine[NAME]).splitlines() if line.strip()}

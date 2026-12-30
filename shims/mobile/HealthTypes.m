@@ -49,6 +49,14 @@ static BOOL isStandIn(id type) {
 }
 static id carrierOf(id type) { return objc_getAssociatedObject(type, &kCarrierKey); }
 
+// iOS 15 does not know the watt and throws (Muse, issue 220). It is a joule in a second there.
+static id unitNamed(const char *name) {
+    id (*unit)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend; Class units = objc_getClass("HKUnit");
+    @try { return unit(units, @selector(unitFromString:), @(name)); }
+    @catch (NSException *unknown) { return strcmp(name, "W") ? nil : unit(units, @selector(unitFromString:), @"J/s"); }
+}
+static id wattUnit(id self, SEL _cmd) { return unitNamed("W"); }
+
 static id standIn(NSString *identifier, BOOL category) {
     if (![identifier isKindOfClass:NSString.class]) return nil;
     static NSMutableDictionary *made; static dispatch_once_t once;
@@ -72,7 +80,7 @@ static id standIn(NSString *identifier, BOOL category) {
             objc_setAssociatedObject(type, &kNameKey, [identifier copy], OBJC_ASSOCIATION_RETAIN);
             objc_setAssociatedObject(type, &kCarrierKey, carrier, OBJC_ASSOCIATION_RETAIN);
             if (list[i].unit) {
-                id unit = ((id (*)(id, SEL, id))objc_msgSend)(objc_getClass("HKUnit"), @selector(unitFromString:), @(list[i].unit));
+                id unit = unitNamed(list[i].unit);
                 objc_setAssociatedObject(type, &kUnitKey, unit, OBJC_ASSOCIATION_RETAIN);
             }
             made[identifier] = type;
@@ -268,6 +276,7 @@ static void installHealthTypes(void) {
     gCategoryFor = (id (*)(id, SEL, id))class_getMethodImplementation(meta, @selector(categoryTypeForIdentifier:));
     // A system that knows them needs nothing from here.
     if (gQuantityFor(objects, @selector(quantityTypeForIdentifier:), @"HKQuantityTypeIdentifierWorkoutEffortScore")) return;
+    class_addMethod(object_getClass(objc_getClass("HKUnit")), sel_registerName("wattUnit"), (IMP)wattUnit, "@@:");       // iOS 16 has it
     gQuantity = subclass("HKQuantityType", "EncoreNewQuantityType");
     gCategory = subclass("HKCategoryType", "EncoreNewCategoryType");
     if (!gQuantity || !gCategory) return;

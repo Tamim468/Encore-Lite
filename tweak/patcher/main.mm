@@ -113,9 +113,9 @@ static NSString *const kHelper = jailbreakPath(@"/usr/libexec/encore-lite/decryp
 // fetched on demand (not bundled) and cached beside it.
 static NSString *const kDecryptV5 = jailbreakPath(@"/usr/libexec/encore-lite/encore-decrypt");
 static NSString *const kHermesBin = jailbreakPath(@"/usr/libexec/encore-lite/hermes");
-static const char *const kHermesURL = "https://repo.px86.dev/encore-lite/hermes-arm64";
+static const char *const kHermesURL = "https://repo.px86.dev/encore-lite/hermes-arm64-3";
 // It runs as root, so only this one build of it is accepted. Change it together with the file on the server.
-static const char *const kHermesSHA256 = "d97f86a7bf63d9f5c109eb255471ed486caf9568167c41752cbd114a87d31974";
+static const char *const kHermesSHA256 = "a06ec2cd4f461cfaca462542a2c9094f7c62883a4a3960b97b351de233727d82";
 static NSString *const kDecryptLog = jailbreakPath(@"/var/log/encore-decrypt.log");
 #if TARGET_OS_OSX
 static NSString *const kSigner = @"/opt/homebrew/bin/ldid";                // tests
@@ -198,10 +198,16 @@ static Bytes arm64Part(const Bytes &d) {
     return {};
 }
 
+// What RootHide and its Bootstrap keep in the folder of an app: a link to the jailbreak, and the programs as they were before it changed them. Not the app's:
+// the first program in there that was still encrypted ended the patch (issue 160).
+static bool isRootHides(NSString *rel) {
+    static NSSet *const names = [NSSet setWithObjects:@".jbroot", @".original", @".tweaked", @".prelib", @".rebuild", nil];
+    return [names containsObject:rel.lastPathComponent];
+}
 static NSArray<NSString *> *filesBelow(NSString *root) {
     NSMutableArray *out = [NSMutableArray array];
     NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtPath:root];
-    for (NSString *rel in e) if ([rel isEqual:@"Watch"] || [rel isEqual:@"WatchKitSupport2"]) [e skipDescendants];
+    for (NSString *rel in e) if ([rel isEqual:@"Watch"] || [rel isEqual:@"WatchKitSupport2"] || isRootHides(rel)) [e skipDescendants];
     else if ([e.fileAttributes.fileType isEqual:NSFileTypeRegular]) [out addObject:rel];
     return [out sortedArrayUsingSelector:@selector(compare:)];
 }
@@ -394,7 +400,7 @@ static RewriteSettings settingsFrom(NSString *data, NSString *compatLibrary) {
 static NSString *adapterOf(const RewriteSettings &s) {
     CC_SHA256_CTX c; CC_SHA256_Init(&c);
     auto add = [&](const std::string &t) { CC_SHA256_Update(&c, t.c_str(), (CC_LONG)t.size() + 1); };
-    add(kEmbeds ? "14" : "13");               // the rules in rewrite.cpp: count up when they change
+    add(kEmbeds ? "17" : "15");               // the rules in rewrite.cpp: count up when they change
     for (auto *names : {&s.compatExports, &s.forced, &s.splitOverlaySymbols, &s.catalog}) {
         for (auto &n : std::set<std::string>(names->begin(), names->end())) add(n);
         add("");
@@ -547,6 +553,10 @@ static const Processor &processor() {
     }();
     return found;
 }
+// Whether the app will run without ElleKit: on RootHide, unless it is turned on for the app, and where an exported one goes. The file is what the library
+// itself looks for (shims/common/ElleKit.h), for tests.
+static bool sExported;
+static bool withoutHooks() { return ENCORE_JAILBREAK == ENCORE_ROOTHIDE || sExported || access("/private/var/tmp/encore-no-hooks", F_OK) == 0; }
 // Whether it changed something. For what is signed again anyway, or gets that by this.
 static bool fitProcessor(Bytes &program, NSString *rel, bool verbose) {
     const Fitted fitted = encore_fit_processor(program, processor());
@@ -560,6 +570,7 @@ static Bytes contentOf(const Change &c) { return c.stored ? readFile(c.stored) :
 static void keep(Change &c, NSString *folder) {
     c.stored = [folder stringByAppendingPathComponent:c.path];
     makeFolder(c.stored.stringByDeletingLastPathComponent);
+    encore_keep_link_data(c.data);
     writeFile(c.stored, c.data.data(), c.data.size(), nullptr); Bytes().swap(c.data);
 }
 
@@ -594,13 +605,15 @@ static std::vector<Change> rewriteApp(NSString *app, const RewriteSettings &sett
                                       std::set<std::string> *embedded, bool again = false, NSString *folder = nil) {
     std::vector<Change> changes;
     auto changed = [&](NSString *rel, Bytes data, Signing signing) {
+        encore_keep_link_data(data);
         changes.push_back({rel, std::move(data), signing});
         if (folder) keep(changes.back(), folder);
     };
     NSArray *widgets = widgetExtensions(app); std::set<std::string> atLaunch;
-    settings.passedOn.clear();
+    settings.passedOn.clear(); settings.lacksSpan = true;
     for (NSString *rel in filesBelow(app)) @autoreleasepool {
         NSString *path = [app stringByAppendingPathComponent:rel];
+        if ([rel.lastPathComponent isEqual:@(kSpanLibrary)]) settings.lacksSpan = false;
         if (isEmbedded(rel) || ![rel containsString:@"Frameworks/"] || !looksLikeMacho(path)) continue;
         try {
             const Bytes library = readFile(path);
@@ -637,6 +650,7 @@ static std::vector<Change> rewriteApp(NSString *app, const RewriteSettings &sett
                 throw std::runtime_error("an older format, and nothing is missing");
             signing = signingFor(out);
             out = encore_rewrite_macho(std::move(out), settings, found, exports, widget, report);
+            if (withoutHooks()) encore_name_fields(out);
             fitProcessor(out, rel, verbose);
             if (embedded) out = moveEmbedded(std::move(out), rel, *embedded);
             if (verbose) say(@"  %@: %d redirected, %d weak, %d stand-ins", rel, report.redirected, report.weakened, report.standIns);
@@ -647,6 +661,7 @@ static std::vector<Change> rewriteApp(NSString *app, const RewriteSettings &sett
             if (verbose) say(@"  %@: left as it is (%s)", rel, e.what());
             Bytes original = prepared ? prepare() : readFile(path);
             bool given = settings.preferHostProviders && encore_give_caches(original);
+            given |= withoutHooks() && encore_name_fields(original);
             given |= fitProcessor(original, rel, verbose);
             // A binary that needs nothing from us (an Objective-C or prebuilt SDK framework) keeps its original file. Encrypted
             // is fine there: it was not re-signed, so iOS still decrypts it at runtime as the App Store delivered it. Only one
@@ -731,6 +746,23 @@ static uint32_t builtFor(NSString *path) {
     }
     return built;
 }
+// The header and load commands of a program, or nothing.
+static Bytes commandsOf(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW); Bytes d(32); uint32_t header[8] = {0};
+    if (fd < 0) return {};
+    bool ok = pread(fd, header, 32, 0) == 32 && header[0] == 0xFEEDFACF && header[5] < (16 << 20);
+    if (ok) { memcpy(d.data(), header, 32); d.resize(32 + header[5]); ok = pread(fd, d.data() + 32, header[5], 32) == (ssize_t)header[5]; }
+    close(fd);
+    return ok ? d : Bytes();
+}
+// The App Store makes the app fit the iOS the phone reports: for 26 and later without the library that has Span for older ones, also when the
+// app is for iOS 16. It ends as it is opened then (Gemini, Grok, ChatGPT's widgets).
+static bool spanLeftOut(NSString *app, NSString *program) {
+    if (!access([[app stringByAppendingPathComponent:@"Frameworks"] stringByAppendingPathComponent:@(kSpanLibrary)].fileSystemRepresentation, F_OK)) return false;
+    try { const Bytes d = commandsOf(program); return !d.empty() && encore_loads_span(d); } catch (const std::exception &) { return false; }
+}
+static const uint32_t kSpanSystem = 26 << 16;               // the iOS that has Span itself
+
 // The newest iOS a library in the app was built for, if this iOS lacks something that library cannot start without. Otherwise 0. The program can
 // say iOS 16 all the same: 28 of HEPIQ's frameworks are for iOS 17, and it ended as it was opened. Kept until its frameworks change: this is asked for
 // every app that is not patched, again and again.
@@ -750,6 +782,7 @@ static uint32_t librariesNeed(NSString *app, uint32_t host) {
         } else if (![n.pathExtension isEqual:@"dylib"]) continue;
         const uint32_t built = builtFor(path);
         whole = whole && built;                             // it may be arriving still
+        if (spanLeftOut(app, path)) { newest = std::max(newest, kSpanSystem); lacks = true; }
         if (built <= host) continue;
         newest = std::max(newest, built);
         if (lacks) continue;
@@ -758,6 +791,10 @@ static uint32_t librariesNeed(NSString *app, uint32_t host) {
     const uint32_t need = lacks ? newest : 0;
     if (whole) known[key] = need;
     return need;
+}
+// The same for the app as a whole: its libraries and its program.
+static uint32_t appNeeds(const App &a, uint32_t host) {
+    return std::max(librariesNeed(a.path, host), spanLeftOut(a.path, [a.path stringByAppendingPathComponent:a.executable]) ? kSpanSystem : 0);
 }
 static std::vector<App> installedApps() {
     const uint32_t host = hostVersion();
@@ -789,7 +826,7 @@ static std::vector<App> installedApps() {
             } else if (!a.needsNewer) {
                 // It was patched before (not only signed again), or it asks for an iOS that its libraries do not run on.
                 const bool before = record && (![record[@"decrypted"] boolValue] || [record[@"needed"] boolValue]);
-                const uint32_t need = !before && (a.waits || !a.decrypted) && conditionOf(a) == Store ? librariesNeed(a.path, host) : 0;
+                const uint32_t need = !before && (a.waits || !a.decrypted) && conditionOf(a) == Store ? appNeeds(a, host) : 0;
                 a.needsNewer = a.hidden = before || need;
                 if (need) a.minimum = [NSString stringWithFormat:@"%u.%u", need >> 16, need >> 8 & 255];
             } else if (a.needsNewer) {
@@ -797,7 +834,7 @@ static std::vector<App> installedApps() {
                 // With a record it was patched before, because it was asked for or by an older version, and stays an app that is: it may count on
                 // what the patch brings, such as not seeing the jailbreak (HEPIQ). Without this an update on iOS 17 took the patch away.
                 if (condition != Patched && built && built <= host) {
-                    if (record || librariesNeed(a.path, host)) a.hidden = true;
+                    if (record || appNeeds(a, host)) a.hidden = true;
                     else { a.needsNewer = false; a.fits = true; }
                 }
                 if (a.needsNewer && !a.decrypted && condition == Foreign) a.decrypted = a.outside = true;
@@ -1202,6 +1239,14 @@ static int decryptV5(const App &a, NSString *work, NSString *log) {
     return status;
 }
 
+// "decryption failed (1)", and why if the helper said it (fatal in encore-decrypt.go).
+static NSString *decryptionFailure(int status, NSString *log) {
+    NSString *said = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil], *mark = @"encore-decrypt: reason: ";
+    NSRange at = [said rangeOfString:mark options:NSBackwardsSearch];
+    NSString *why = at.length ? [[said substringFromIndex:NSMaxRange(at)] componentsSeparatedByString:@"\n"].firstObject : @"";
+    return why.length ? [NSString stringWithFormat:@"decryption failed (%d): %@", status, why] : [NSString stringWithFormat:@"decryption failed (%d)", status];
+}
+
 // Refuse encrypted input before changing any files on a system without the decryption helper.
 static void rejectEncrypted(const App &a) {
     if (ELCapabilityEnabled(ELCapEncrypted)) return;
@@ -1267,13 +1312,13 @@ static void patchApp(const App &a, bool settle = false) {
             say(@"  decrypting (iOS %d FairPlay)", a.major);
             int status = decryptV5(a, work, log);
             if (status == kNoSession) fail(@"nobody is signed in to the App Store");
-            if (status || encore_is_encrypted(readFile([copy stringByAppendingPathComponent:a.executable]))) fail(@"decryption failed (%d)", status);
+            if (status || encore_is_encrypted(readFile([copy stringByAppendingPathComponent:a.executable]))) fail(@"%@", decryptionFailure(status, log));
             decrypted = true;   // hermes decrypted every program: all are signed again, like those of a decrypt.day app
         } else {
             working.setStep(@"Decrypting");
             say(@"  decrypting");
             int status = run(@[kHelper, @"-v", @"decrypt", @"--out-dir", a.identifier, a.path, work], log);
-            if (status || !looksLikeMacho([copy stringByAppendingPathComponent:a.executable])) fail(@"decryption failed (%d)", status);
+            if (status || !looksLikeMacho([copy stringByAppendingPathComponent:a.executable])) fail(@"%@", decryptionFailure(status, log));
         }
 
         working.setStep(@"Checking");
@@ -1408,11 +1453,11 @@ static NSArray<NSString *> *extensionsOf(NSString *app) {
 static void makeStandalone(NSString *copy, NSString *executable, bool again, const RewriteSettings &settings, const Findings &found, ExportSource &exports,
                            const std::function<NSString *(const std::string &)> &library, NSString *uikit, NSArray<NSString *> *markers, NSString *system) {
     for (NSString *name in @[@"SC_Info", @"Watch", @"WatchKitSupport2", @"com.apple.WatchPlaceholder", kEmbedded, kEmbeddedShort]) remove([copy stringByAppendingPathComponent:name]);
-    NSMutableArray *old = [NSMutableArray array];               // the App Store's seals, which fit nothing any more
-    for (NSString *rel in [NSFileManager.defaultManager enumeratorAtPath:copy]) if ([@[@"_CodeSignature", @"SC_Info"] containsObject:rel.lastPathComponent]) [old addObject:rel];
+    NSMutableArray *old = [NSMutableArray array];               // the App Store's seals, which fit nothing any more, and a jailbreak's own files
+    for (NSString *rel in [NSFileManager.defaultManager enumeratorAtPath:copy]) if ([@[@"_CodeSignature", @"SC_Info"] containsObject:rel.lastPathComponent] || isRootHides(rel)) [old addObject:rel];
     for (NSString *rel in old) remove([copy stringByAppendingPathComponent:rel]);
 
-    sEmbedded = kEmbeddedShort;
+    sEmbedded = kEmbeddedShort; sExported = true;
     const ELSystem *here = ELSystemHere(); const bool packs = here && here->packs;
     std::set<std::string> libraries;
     std::vector<Change> changes = rewriteApp(copy, settings, found, exports, true, &libraries, again, copy);
@@ -1513,7 +1558,7 @@ static NSString *exportApp(const App &a) {
             int status = v5 ? decryptV5(a, work, log) : run(@[kHelper, @"-v", @"decrypt", @"--out-dir", a.identifier, a.path, work], log);
             if (status == kNoSession) fail(@"nobody is signed in to the App Store");
             chmod(log.fileSystemRepresentation, 0644);
-            if (status || !looksLikeMacho([copy stringByAppendingPathComponent:a.executable])) fail(@"decryption failed (%d)", status);
+            if (status || !looksLikeMacho([copy stringByAppendingPathComponent:a.executable])) fail(@"%@", decryptionFailure(status, log));
         } else if (copyfile(a.path.fileSystemRepresentation, copy.fileSystemRepresentation, nullptr, COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE)) fail(@"cannot copy the app: %s", strerror(errno));
 
         for (NSString *extension in extensionsOf(copy)) if (!knownKind([copy stringByAppendingPathComponent:extension])) {
@@ -2370,7 +2415,7 @@ int main(int argc, char **argv) {
                 return 0;
             }
             if ([command isEqual:@"chain"] && argc == 4) {      // tweak/tests/classic_fixups.py
-                Bytes b = encore_chain_fixups(readFile(args[2])); writeFile(args[3], b.data(), b.size(), nullptr);
+                Bytes b = encore_chain_fixups(readFile(args[2])); encore_keep_link_data(b); writeFile(args[3], b.data(), b.size(), nullptr);
                 return 0;
             }
             // What exportApp does with the decrypted copy, for tweak/tests/standalone.py: copy, IPA, data, folder of the libraries, tbds, findings.

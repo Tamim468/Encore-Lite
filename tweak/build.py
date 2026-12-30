@@ -68,9 +68,12 @@ def device(sources, name, *flags, entitlements=None, architectures=('arm64',), m
     parts = []
     for architecture in architectures:
         part = out.with_name(out.name + '.' + architecture)
+        # Xcode signs the pointer from a class to its data in arm64e code. iOS 15.0 does not expect that and crashes as it loads the library:
+        # SpringBoard and the App Store did, on every start (issues 187 and 190). Newer systems take both kinds, and a mark in the file tells them.
+        plain = ['-fno-ptrauth-objc-class-ro'] if architecture == 'arm64e' else []
         target = ('%s-apple-ios%d.%d' % (architecture, minimum >> 16, minimum >> 8 & 255)) if minimum is not None else architecture + '-apple-ios16.0-macabi'
         run('clang++' if any(str(s).endswith(('.cpp', '.mm')) for s in sources) else 'clang', '-target', target,
-            '-isysroot', sdk, '-mcpu=' + {'arm64': 'apple-a9', 'arm64e': 'apple-a12'}[architecture], '-fobjc-arc', *sources, *FLAGS, *flags, '-o', part)
+            '-isysroot', sdk, '-mcpu=' + {'arm64': 'apple-a9', 'arm64e': 'apple-a12'}[architecture], '-fobjc-arc', *plain, *sources, *FLAGS, *flags, '-o', part)
         target_platform(part, device=True, minimum=minimum)
         run('strip', '-x', part)
         parts.append(part)

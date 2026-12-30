@@ -434,15 +434,18 @@ def generate(module, rounds=80, verbose=True, also=()):
 ALSO = {'AppIntents': ('AppIntentsTypeSupport',)}
 PARTS = ('WidgetKit', 'StoreKit', 'VisionKit')          # iOS 15 has these, in an older form: only what is new
 YIELD = (*PARTS, 'DeveloperToolsSupport')      # and these step back for what is written by hand (ImageResource, ColorResource)
-MODULES = ('_PassKit_SwiftUI', 'ActivityKit', 'AppIntents', 'Charts', 'ExtensionFoundation', '_AppIntents_SwiftUI', '_AppIntents_UIKit', 'WidgetKit', 'StoreKit', 'VisionKit', 'DeveloperToolsSupport')
+MODULES = ('_PassKit_SwiftUI', 'FoundationModels', 'ActivityKit', 'AppIntents', 'Charts', 'ExtensionFoundation', '_AppIntents_SwiftUI', '_AppIntents_UIKit', 'WidgetKit', 'StoreKit', 'VisionKit', 'DeveloperToolsSupport')
 
 
-def objects():
+NEWER = ('FoundationModels',)              # iOS 16 lacks these too
+
+
+def objects(modules=MODULES):
     """All of them compiled, for iOS; scripts/build_missing.py turns the objects into parts of the library."""
     version = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-build-version'], text=True).strip()
     result = []
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-    for module in MODULES:
+    for module in modules:
         result.append(OUTPUT / (module + '.o'))
         extra = SHIMS / (module + 'More.swift')
         digest = hashlib.sha256(version.encode() + Path(__file__).read_bytes() + (extra.read_bytes() if extra.exists() else b'')).hexdigest()

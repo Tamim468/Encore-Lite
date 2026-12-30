@@ -410,6 +410,8 @@ exports:
     if mobile and stubs:
         objects.extend(stubs['libraries'])
         extra_frameworks = ['-F', str(stubs['frameworks'])]
+    if mobile:
+        compat_symbols.check_system_names()
     link_extra = [*AUDIO_LINK, '-licucore', '-lc++', '-I', work, '-DENCORE_WIDGET_BINDINGS'] + (['-DENCORE_IOS15'] if ios15 else []) if mobile else []
     run(['clang', '-target', 'arm64-apple-macosx14.0', '-mcpu=apple-a9', '-isysroot', sdk, *extra_frameworks, '-F', frameworks,
          '-dynamiclib', '-install_name', install_name,

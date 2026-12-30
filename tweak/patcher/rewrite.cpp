@@ -80,7 +80,7 @@ void setWeak(Bytes &d, const Import &e, bool weak) {
 }
 
 // Frameworks absent from iOS 16 whose every import is therefore missing.
-const std::set<std::string> kUnmapped = {"libswiftObservation", "MarketplaceKit", "Symbols", "libswiftSynchronization",
+const std::set<std::string> kUnmapped = {"libswiftObservation", "MarketplaceKit", "Symbols", "libswiftSynchronization", "libswiftCompatibilitySpan",
                                          "libswift_errno", "libswift_stdio", "libswift_signal"};
 const std::set<std::string> kSplitOverlays = {"libswift_errno", "libswift_stdio", "libswift_signal"};
 // The only modules whose missing functions get a zero-returning stand-in: apps guard the others at the feature level.
@@ -104,6 +104,14 @@ const std::set<std::string> kPerception = {"Perception", "PerceptionCore"};
 bool containsPerception(const Bytes &d) {                    // swift-perception linked into this program
     return memmem(d.data(), d.size(), "\0_PerceptionRegistrar", 22) && memmem(d.data(), d.size(), "\0PerceptionCore", 16);
 }
+// SwiftUI's code for tag(_:) and task(name:), compiled into a program for iOS 26: see in_newer_type in Availability.c.
+bool choosesNewerTypes(const Bytes &d, const std::vector<Import> &entries) {
+    uint32_t minimum = 0;
+    eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == 0x32) minimum = load<uint32_t>(d, at + 12); });      // LC_BUILD_VERSION
+    return minimum >> 16 >= 26 && std::any_of(entries.begin(), entries.end(), [](const Import &e) {
+        return e.name == "_$s7SwiftUI24_TagTraitWritingModifierVMa" || e.name == "_$s7SwiftUI14_TaskModifier2VMa" || e.name == "_$s7SwiftUI19_TaskValueModifier2VMa"; });
+}
+const std::string kPlatformAsks = "___isPlatformVersionAtLeast", kPlatformAnswers = "_encore_platform_at_least";
 bool containsIntrospect(const Bytes &d) {                    // SwiftUIIntrospect linked into this program, or its own framework
     return memmem(d.data(), d.size(), "\0SwiftUIIntrospect", 19) && memmem(d.data(), d.size(), "\0PlatformViewVersion", 21);
 }
@@ -215,6 +223,14 @@ std::vector<uint64_t> unneeded(const Bytes &d, const std::vector<Import> &import
 }
 
 } // namespace
+
+const char *const kSpanLibrary = "libswiftCompatibilitySpan.dylib";
+static bool isOwnSpan(const std::string &path) { return path[0] == '@' && ends(path, std::string("/") + kSpanLibrary); }
+bool encore_loads_span(const Bytes &d) {
+    bool yes = false;
+    eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == LC_DYLIB) yes |= isOwnSpan(cstring(d, at + load<uint32_t>(d, at + 8))); });
+    return yes;
+}
 
 std::string encore_library_leaf(const std::string &path) {
     std::string b = path.substr(path.rfind('/') + 1);
@@ -342,8 +358,13 @@ size_t encore_give_caches(Bytes &d) {
         if (flags >> 24 & 0xff) return;                                 // packs: these have more in between, and their own way (packs.cpp)
         at += (uint64_t)(flags >> 8 & 0xff) * 12;                       // conditional requirements
         if (flags >> 16 & 1) { if (!read(at, count) || count > 4096) return; at += 4 + 8ULL * count; }   // resilient witnesses
-        uint32_t instantiator, cache;                                   // sizes, instantiator, cache
-        if (read(at + 4, instantiator) && read(at + 8, cache) && !cache) empty.insert(at + 8);
+        // Sizes, instantiator, cache. What only looks like a conformance has numbers here: in Epic's MyChart the count of a list was written over.
+        uint32_t sizes, instantiator, cache;
+        if (!read(at, sizes) || !read(at + 4, instantiator) || !read(at + 8, cache) || cache) return;
+        const uint64_t function = at + 4 + (uint64_t)(int64_t)(int32_t)instantiator;
+        if (instantiator && (function & 3 || function < code.address || function >= code.address + code.size)) return;
+        if (!sizes || (sizes & 0xffff) > 0x4000) return;                // the first half is 0 where the table is as large as the protocol says (Claude)
+        empty.insert(at + 8);
     };
     auto type = [&](uint64_t record) {
         uint32_t flags, cache; if (!read(record, flags) || !(flags & 0x80)) return;                     // generic
@@ -392,6 +413,33 @@ size_t encore_give_caches(Bytes &d) {
     store<uint64_t>(d, data.at + 32, data.size + total);
     store<uint64_t>(d, link.at + 24, link.address + total);
     return empty.size();
+}
+
+// A program built with -disable-reflection-names has fields without a name. Swift 6 takes that for an empty one, the runtimes before it hand on a null pointer,
+// and ObservableObject.objectWillChange ends the app. The library repairs that with a hook. Without hooks (RootHide, issue 173) the file has to say it, only
+// there: a Mirror then has an empty label where it has none. The empty text is the last byte of the number of fields, which is never that large.
+size_t encore_name_fields(Bytes &d) {
+    if (!encore_is_macho(d) || encore_is_encrypted(d)) return 0;
+    uint64_t size = 0, offset = 0; size_t named = 0;
+    eachCommand(d, [&](uint32_t cmd, uint32_t length, uint64_t at) {
+        if (cmd != LC_SEGMENT) return;
+        for (uint32_t i = 0, n = load<uint32_t>(d, at + 64); i < n && 72 + 80ULL * (i + 1) <= length; i++) {
+            const uint64_t section = at + 72 + 80ULL * i; const char *text = (const char *)d.data() + section;
+            if (!strncmp(text, "__swift5_fieldmd", 16)) size = load<uint64_t>(d, section + 40), offset = load<uint32_t>(d, section + 48);
+        }
+    });
+    if (!offset || offset > d.size() || size > d.size() - offset) return 0;
+    for (uint64_t at = offset, end = offset + size; at + 16 <= end;) {
+        const uint32_t kinds = load<uint32_t>(d, at + 8), count = load<uint32_t>(d, at + 12);      // the kind, and the size of a field's record
+        if (kinds >> 16 != 12 || (kinds & 0xffff) > 7 || count >> 24 || count > (end - at - 16) / 12) break;
+        for (uint32_t i = 0; i < count; i++) {
+            const uint64_t name = at + 16 + 12ULL * i + 8;
+            if (load<uint32_t>(d, name)) continue;
+            store<uint32_t>(d, name, (uint32_t)(int32_t)((int64_t)(at + 15) - (int64_t)name)); named++;
+        }
+        at += 16 + 12ULL * count;
+    }
+    return named;
 }
 
 ImportTable encore_parse_imports(const Bytes &d) {
@@ -510,6 +558,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
     const std::vector<std::string> libs = info.libraries;
     try { for (auto &e : encore_parse_reexports(original)) info.entries.push_back(std::move(e)); }
     catch (const std::runtime_error &) {}                    // a table we cannot read stays as it is
+    if (S.lacksSpan) for (auto &e : info.entries) if (isOwnSpan(e.library)) e.library = std::string("/usr/lib/swift/") + kSpanLibrary;      // like any other iOS lacks
     Bytes data = std::move(original);
     if (uint64_t name = newerHooks(data, S.runtimeHooks)) { memset(data.data() + name, 0, 16); memcpy(data.data() + name, S.runtimeHooks.data(), std::min<size_t>(16, S.runtimeHooks.size())); }
     const uint32_t ncmds = load<uint32_t>(data, 16), sizeofcmds = load<uint32_t>(data, 20);
@@ -542,6 +591,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
             // A system library iOS 16 does not ship would stop dyld; its imports are redirected or weak below.
             if (starts(path, "/System/Library/") || starts(path, "/usr/lib/swift/"))
                 weak |= absentFramework(path) || found.unavailable.count(encore_library_leaf(path));
+            weak |= S.lacksSpan && isOwnSpan(path);
             if (weak) store<uint32_t>(data, at, LC_WEAK);
         }
     });
@@ -575,6 +625,9 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         // iOS 26 moved the plain types of CoreLocation, such as CLLocation, to a framework of their own.
         if (leaf == "_LocationEssentials" && sys.has(kCoreLocation, n)) return kCoreLocation;
         if (starts(n, "_$s")) for (auto &o : sys.overlays()) if (sys.has(o, n)) return o;
+        // What moved to another library that the program loads too: NSPort and NSMachPort are in CoreFoundation since iOS 16. As nothing, they
+        // left threads without a run loop.
+        if (!starts(n, "_$s")) for (auto &l : libs) if (l != path && l != S.compatPath && isSystem(l) && sys.has(l, n)) return l;
         return "";
     };
     // Patched by an older version, whose library had what this one leaves to iOS 16: the library that has it.
@@ -618,7 +671,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         if (moved.empty() && !overlayLeaf(returnedTo(e)).empty()) moved = returnedTo(e);
         if (moved == kSwiftUI) needsSwiftUI = true;
         else if (moved == kCoreLocation) needsLocation = true;
-        else if (!moved.empty() && !reexportOverlays.count(overlayLeaf(moved))) directOverlays.insert(overlayLeaf(moved));
+        else if (!overlayLeaf(moved).empty() && !reexportOverlays.count(overlayLeaf(moved))) directOverlays.insert(overlayLeaf(moved));
     }
 
     std::vector<std::string> wanted = {S.compatPath}, added;
@@ -649,7 +702,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
     std::string own;                                         // this library's own name
     eachCommand(data, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == LC_ID) own = encore_library_leaf(cstring(data, at + load<uint32_t>(data, at + 8))); });
     // SwiftUI's own code for a Section, compiled into this program, asks for the version too (Availability.c).
-    const bool makesSections = std::any_of(info.entries.begin(), info.entries.end(), [](const Import &e) { return e.name == kSectionCreate; });
+    const bool asksItself = choosesNewerTypes(data, info.entries) || std::any_of(info.entries.begin(), info.entries.end(), [](const Import &e) { return e.name == kSectionCreate; });
     for (auto &e : info.entries) {
         if (!eligible(e)) continue;
         auto it = kRenamed.find(e.name);
@@ -658,7 +711,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         // An app on iOS 16's SwiftUI told that its minimum is available would reach newer SwiftUI that is not there.
         if (e.name == "__availability_version_check" && !widget) {
             if (kPerception.count(own)) replacement = "_encore_observation_check";
-            else if (makesSections || containsPerception(data) || containsIntrospect(data)) replacement = "_encore_perception_check";
+            else if (asksItself || containsPerception(data) || containsIntrospect(data)) replacement = "_encore_perception_check";
             else continue;
         }
         if (!inExports(replacement)) continue;
@@ -667,15 +720,28 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         e.name = replacement; forced.insert(e.name);
     }
 
+    // clang puts the function that asks for the version into the program, or leaves it to iOS, which has one since 15 and tells the truth: the import has no library
+    // then (-3, the first that anyone has). swift-perception in such a program made its own registrar where the app expects Observation's (Chick-fil-A).
+    const std::string &asks = kPlatformAsks, &answers = kPlatformAnswers;
+    if (inExports(answers) && (asksItself || containsPerception(data) || containsIntrospect(data)))
+        for (auto &e : info.entries) {
+            if (e.name != asks || e.format < 1 || e.format > 3) continue;
+            memset(data.data() + e.nameOffset, 0, asks.size()); memcpy(data.data() + e.nameOffset, answers.data(), answers.size());
+            e.name = answers; e.library = S.compatPath; setOrdinal(data, e, compat); report.redirected++;
+        }
+
     // Base names of async function pointers (...Tu). A missing one left NULL crashes the caller
     // before any feature guard, so both it and the function it names go to a generic nil stub.
     std::set<std::string> tuBases;
     for (auto &e : info.entries) if (eligible(e) && ends(e.name, "Tu")) tuBases.insert(e.name.substr(0, e.name.size() - 2));
 
     // For the log. The names are the program's own: no more than the log can take, and no control characters.
+    // What the program asks for with a weak import it can do without: "(optional)" in the log. The rest it needs as it is.
+    std::unordered_set<std::string> needed;
+    if (report.collectStandIns) for (auto &e : info.entries) if (!e.weak) needed.insert(e.name);
     auto note = [&](std::set<std::string> &names, const std::string &name) {
         if (report.collectStandIns && names.size() < 250 && name.size() <= 256 &&
-            name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$") == std::string::npos) names.insert(name);
+            name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$") == std::string::npos) names.insert(needed.count(name) ? name : name + " (optional)");
     };
     auto overlayOrdinal = [&](const std::string &path) { return reexportOverlays.count(overlayLeaf(path)) ? compat : ordinalOf.at(path); };
     // Async function pointer / its async function, missing on iOS 16: NULL is fatal (the caller reads the
@@ -709,6 +775,8 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         }
         if (kSplitOverlays.count(leaf) && S.splitOverlaySymbols.count(n)) { if (e.weak) setWeak(data, e, false); continue; }
         if (std::string back = returnedTo(e); !back.empty()) { setOrdinal(data, e, overlayLeaf(back).empty() ? ordinalOf.at(back) : overlayOrdinal(back)); continue; }
+        // Also a weak one: an app that links all of SwiftUI weakly got iOS 16's own type called Tab with our functions for it (Coursera).
+        if (forced.count(n) && inExports(n)) { setOrdinal(data, e, compat); report.redirected++; continue; }
         if (e.weak) {
             bool overlay = inOverlay(leaf, n);
             std::string moved = movedProvider(e);
@@ -726,7 +794,6 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
             setWeak(data, e, true);
             continue;
         }
-        if (forced.count(n) && inExports(n)) { setOrdinal(data, e, compat); report.redirected++; continue; }
         bool overlay = inOverlay(leaf, n);
         if (!missingHere(e, leaf, overlay)) continue;
         std::string moved = movedProvider(e);
@@ -877,12 +944,31 @@ bool encore_lacks(const Bytes &original, ExportSource &sys) {
     return false;
 }
 
+void encore_keep_link_data(Bytes &d) {
+    if (!encore_is_macho(d)) return;
+    uint64_t symbols = 0, end = 0;
+    auto table = [&](uint64_t offset, uint64_t size) { if (offset && size && offset + size <= d.size()) end = std::max(end, offset + size); };
+    eachCommand(d, [&](uint32_t cmd, uint32_t size, uint64_t at) {
+        auto word = [&](uint64_t k) { return (uint64_t)load<uint32_t>(d, at + k); };
+        if (cmd == 2) { symbols = at; table(word(8), word(12) * 16); }
+        else if (cmd == 0xB) table(word(56), word(60) * 4);                                             // indirect symbols
+        else if ((cmd & 0x7fffffff) == 0x22) for (uint64_t k = 8; k < 48; k += 8) table(word(k), word(k + 4));      // the older format of fixups
+        else if (size == 16 && (cmd == 0x1E || cmd == 0x26 || cmd == 0x29 || cmd == 0x2B || cmd == 0x2E || cmd == 0x80000033 || cmd == 0x80000034)) table(word(8), word(12));
+    });
+    if (!symbols) return;
+    const uint64_t names = load<uint32_t>(d, symbols + 16), length = load<uint32_t>(d, symbols + 20);
+    if (names + length < end && !load<uint32_t>(d, symbols + 12)) { store<uint32_t>(d, symbols + 16, (uint32_t)end); store<uint32_t>(d, symbols + 20, 0); }
+}
+
 bool encore_needs_rewrite(const Bytes &original, const RewriteSettings &S, const Findings &found, ExportSource &sys) {
     ImportTable info;
     try {
         info = encore_parse_imports(original);
     } catch (const std::runtime_error &) { return false; }
     try { for (auto &e : encore_parse_reexports(original)) info.entries.push_back(std::move(e)); } catch (const std::runtime_error &) {}
+    if (S.lacksSpan && encore_loads_span(original)) return true;
+    if (S.compatExports.count(kPlatformAnswers) && (containsPerception(original) || containsIntrospect(original) || choosesNewerTypes(original, info.entries)))
+        for (auto &e : info.entries) if (e.name == kPlatformAsks) return true;
     if (!unneeded(original, info.entries, sys).empty() || newerHooks(original, S.runtimeHooks)) return true;
     auto known = [](const std::map<std::string, std::unordered_set<std::string>> &m, const std::string &leaf, const std::string &n) {
         auto it = m.find(leaf); return it != m.end() && it->second.count(n) != 0;

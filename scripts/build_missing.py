@@ -11,6 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import compat_symbols
 from apple_platform import target_platform
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +78,8 @@ def compile_objects(work, modern=False, ios15=False):
             run(args)
             if catalyst:
                 target_platform(work / name)
+            if name in compat_symbols.SYSTEM_NAMES:
+                compat_symbols.keep_system_names(work / name)
         objects.append(work / name)
         pending.append(compilers.submit(job))
 
@@ -193,13 +196,14 @@ def compile_objects(work, modern=False, ios15=False):
         with ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(run, [*cxx, SRC / 'runtime/VariadicGenerics.cpp', '-o', 'VariadicGenerics.o']),
                     pool.submit(run, [*cxx, SRC / 'runtime/ClassNames.cpp', '-o', 'ClassNames.o']),
+                    pool.submit(run, [*cxx, SRC / 'runtime/ToChars.cpp', '-o', 'ToChars.o']),
                     *(pool.submit(run, [*cxx, *private, source, '-o', part]) for source, part in zip(decoder, parts))]
             for job in jobs:
                 job.result()
         decoder_symbol = '_encore_resolve_type_name' if ios15 else '_encore_decode_type_name'
         run(['ld', '-r', '-arch', 'arm64', '-exported_symbol', decoder_symbol, '-exported_symbol', '_encore_opaque_argument',
              *parts, '-o', 'TypeNameDecoder.o'])
-        objects += [work / 'VariadicGenerics.o', work / 'ClassNames.o', work / 'TypeNameDecoder.o']
+        objects += [work / 'VariadicGenerics.o', work / 'ClassNames.o', work / 'ToChars.o', work / 'TypeNameDecoder.o']
         # RangeSet (iOS 18): Apple's sources with build_proto.py's one patch, as EncoreModern16 has them.
         for name in ('RangeSet', 'RangeSetRanges', 'DiscontiguousSlice'):
             text = (rt / 'stdlib/public/core' / (name + '.swift')).read_text()
@@ -247,7 +251,7 @@ def compile_objects(work, modern=False, ios15=False):
         module('EncoreDTS', ROOT / 'shims/resources/dts.swift', 'DeveloperToolsSupport')
         swiftui_sources = ['Keyframes', 'Animators', 'Scrolling', 'Shaders', 'ShaderEffects', 'Styles',
                            'TextLayout', 'Modifiers', 'SymbolEffects', 'Tabs', 'CustomAnimations', 'SmallTypes', 'Unavailable', 'Mesh', 'Rest', 'Conformances', 'Paths', 'SmallValues', 'Transactions', 'TimeText', 'MoreValues', 'MoreAPI', 'Later', 'AnimatorModifiers',
-                           'GestureRepresentable']
+                           'GestureRepresentable', 'SpatialEvents']
         if ios15:
             swiftui_sources += ['../../older15/missing/' + n for n in ('Ios16', 'Ios15ToolbarBridge', 'Ios15OverlayPreference', 'Ios15GeometryAction', 'Ios15Presentation')]
         sw('EncoreSwiftUIMissing', ['swiftui/%s.swift' % n for n in swiftui_sources], 'swiftui.o', 'SwiftUI')
@@ -310,12 +314,32 @@ def compile_objects(work, modern=False, ios15=False):
         if not modern:
             # iOS 26, most of it written for iOS 17 first: glass, corners, and the analysis of speech.
             compat = ROOT / 'tweak/ios17/compat'
-            sw('EncoreGlass', [compat / 'Glass17.swift', 'swiftui/Corners26.swift'], 'glass.o', 'SwiftUI', extra=checks_off + noauto + ['-suppress-warnings'])
+            sw('EncoreGlass', [compat / 'Glass17.swift', compat / 'Text26.swift', 'swiftui/Corners26.swift'], 'glass.o', 'SwiftUI', extra=checks_off + noauto + ['-suppress-warnings', '-enable-experimental-feature', 'ModuleSelector'])
+            sw('EncoreLineHeight', [compat / 'LineHeight26.swift'], 'line-height.o', 'CoreText', extra=checks_off + noauto + ['-suppress-warnings', '-enable-experimental-feature', 'ModuleSelector'])
             for name, source, abi in (('EncoreRoles26', 'swiftui/Roles26.swift', None), ('EncoreCorners', 'uikit/Corners26.swift', 'UIKit'),
                                       ('EncoreSpeech', 'frameworks/Speech26.swift', 'Speech'), ('EncoreIntents26', 'frameworks/Intents26.swift', 'AppIntents'),
                                       ('EncoreSwift26', compat / 'Swift26.swift', 'Swift'), ('EncoreSmall26', compat / 'Small26.swift', None)):
                 sw(name, [source], name + '.o', abi, extra=checks_off + noauto + ['-suppress-warnings', '-Xfrontend', '-disable-cross-import-overlays'])
             c(compat / 'System26.m')
+            def enumerated():
+                # The SDK has these conformances itself, which leaves no room for others: they are taken out of a copy of its interface, as
+                # tweak/ios17/build_compat.py does.
+                plain = ROOT / 'build/swift-plain'
+                home = plain / 'Swift.swiftmodule'
+                home.mkdir(parents=True, exist_ok=True)
+                source = Path(sdk) / 'usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios-macabi.swiftinterface'
+                text, times = re.subn(r'(?m)^extension Swift(?:\.|::)EnumeratedSequence(?: : Swift(?:\.|::)(?:Bidirectional|RandomAccess)?Collection|\.(?:Swift::)?Index)\b[^\n]*\{(?:\n(?!\}).*)*\n\}$', '', source.read_text())
+                if times < 4:
+                    raise ValueError('The SDK has no enumerated collections')
+                if not (home / source.name).exists() or (home / source.name).read_text() != text:
+                    (home / source.name).write_text(text)
+                run(swift + cat + noauto + checks_off + ['-suppress-warnings', '-I', plain, '-module-cache-path', plain / 'cache',
+                    '-Xfrontend', '-disable-implicit-concurrency-module-import', '-Xfrontend', '-disable-implicit-string-processing-module-import',
+                    '-module-name', 'EncoreEnumerated', '-Xfrontend', '-module-abi-name', '-Xfrontend', 'Swift',
+                    '-emit-object', compat / 'Enumerated26.swift', '-o', 'Enumerated26.o'])
+                target_platform(work / 'Enumerated26.o')
+            objects.append(work / 'Enumerated26.o')
+            pending.append(compilers.submit(enumerated))
         if not ios15:
             sw('EncoreIntentControls', ['swiftui/IntentControls.swift'], 'intent-controls.o', '_AppIntents_SwiftUI')
         sw('EncoreWidgetKitMissing', ['swiftui/Controls.swift'], 'widgetkit.o', 'WidgetKit')
@@ -341,6 +365,7 @@ def compile_objects(work, modern=False, ios15=False):
         c('frameworks/Smaller.c', cdesk, False)
         c('frameworks/CxxExceptions.c', cdesk, False)
         c('runtime/SmallEntries.s', clang + desk, False)
+        sw('EncoreLockFlags', ['runtime/LockFlags.swift'], 'LockFlags.o', 'os', extra=checks_off + noauto)
         c('runtime/TaskEntries.c', cdesk, False)
         sw('EncoreAsyncNext', ['runtime/AsyncNext.swift'], 'AsyncNext.o', None, desk, extra=checks_off)
         sw('EncoreSpan', ['runtime/Span26.swift'], 'Span26.o', 'Swift', extra=checks_off + noauto + ['-enable-experimental-feature', 'LifetimeDependence'])
@@ -368,13 +393,13 @@ def compile_objects(work, modern=False, ios15=False):
             # Regular expressions, and the recognition of characters and words: Apple's own sources.
             import ios15_swift
             objects += ios15_swift.objects()
-            # The frameworks that iOS 15 does not have at all: every type is there, and does nothing.
-            import inert_module
-            for obj in inert_module.objects():
-                copy = work / ('inert-' + obj.name)
-                copy.write_bytes(obj.read_bytes())
-                target_platform(copy)
-                objects.append(copy)
+        # The frameworks that this iOS does not have at all: every type is there, and does nothing.
+        import inert_module
+        for obj in inert_module.objects(inert_module.MODULES if ios15 else inert_module.NEWER):
+            copy = work / ('inert-' + obj.name)
+            copy.write_bytes(obj.read_bytes())
+            target_platform(copy)
+            objects.append(copy)
         sw('EncoreStoreKitMore', ['storeui/StoreKitMore.swift'], 'storekit-more.o', 'StoreKit', extra=checks_off + overlay_off)
         c('swiftui/Symbols.s', clang + desk, False, name='swiftui-symbols.o')
         c('swiftui/Styles.s', clang + desk, False, name='swiftui-styles.o')
@@ -542,6 +567,8 @@ def name_the_rest(objects, work, ios15=None):
     generated = set().union(*(defined(o) for o in objects if '/part-' in str(o) or Path(o).name.startswith('inert-')), set())
     copies = ()
     if generated:
+        if not ios15:
+            there = swift_names(ROOT / 'build/sdk131/ios16_tbds')
         types = [n for n in there if n.endswith('Mn')]
         known = subprocess.run(['xcrun', 'swift-demangle'], input='\n'.join(types) + '\n', capture_output=True, text=True, check=True).stdout.splitlines()
         known = set(map(meaning, known))
