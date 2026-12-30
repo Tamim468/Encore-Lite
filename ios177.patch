@@ -1,5 +1,5 @@
 diff --git a/docs/IOS17.md b/docs/IOS17.md
-index 325a0ec..a853dd8 100644
+index e2da3be..70b8b50 100644
 --- a/docs/IOS17.md
 +++ b/docs/IOS17.md
 @@ -1,5 +1,8 @@
@@ -12,22 +12,26 @@ index 325a0ec..a853dd8 100644
  works as on iOS 16 ([TWEAK.md](TWEAK.md)): apps that require up to iOS 18 are patched as they arrive and brought up to date with each new
  version. Inside there are two halves, and the phone picks its own as it runs ([System.h](../tweak/System.h)):
 diff --git a/tweak/System.h b/tweak/System.h
-index 9ff01a8..5a99740 100644
+index 9ff01a8..525531a 100644
 --- a/tweak/System.h
 +++ b/tweak/System.h
-@@ -42,6 +42,7 @@ typedef struct {
+@@ -41,8 +41,10 @@ typedef struct {
+ // NULL: an iOS that Encore Lite does not know, where nothing may be touched.
  static inline const ELSystem *ELSystemFor(NSOperatingSystemVersion v) {
      const ELSystem *all[] = {&kSystem15, &kSystem16, &kSystem17};
-     for (size_t i = 0; i < sizeof all / sizeof *all; i++)
+-    for (size_t i = 0; i < sizeof all / sizeof *all; i++)
++    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
 +        if (v.majorVersion == 17 && v.minorVersion > 3 && v.minorVersion != 7) continue;     // no library for 17.4 to 17.6
          if (all[i]->major == v.majorVersion && v.minorVersion >= all[i]->oldestMinor && (all[i]->newestMinor < 0 || v.minorVersion <= all[i]->newestMinor)) return all[i];
++    }
      return NULL;
  }
+ static inline const ELSystem *ELSystemHere(void) {
 diff --git a/tweak/build.py b/tweak/build.py
-index 3bde7ed..5fd810f 100644
+index 5ead427..7b6f852 100644
 --- a/tweak/build.py
 +++ b/tweak/build.py
-@@ -227,7 +227,7 @@ def archive(files):
+@@ -230,7 +230,7 @@ def archive(files):
  def package(architecture, files):
      root, embeds = JAILBREAKS[architecture][1:3]
      if embeds:
@@ -37,12 +41,12 @@ index 3bde7ed..5fd810f 100644
          firmware, systems, darwin = '15.0', 'iOS 15 or iOS 16', '21.*|22.*'
      fill = lambda name: (HERE / 'package' / name).read_text().replace('@ARCHITECTURE@', architecture).replace('@ROOT@', root).replace('@FIRMWARE@', firmware).replace('@SYSTEMS@', systems).replace('@DARWIN@', darwin).replace(
 diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
-index 999c3da..6215bb8 100644
+index 2d7fb68..cf9dcb8 100644
 --- a/tweak/ios17/build_compat.py
 +++ b/tweak/ios17/build_compat.py
-@@ -93,6 +93,13 @@ MODULES = [
-     ('EncoreStoreKit26', ['../tweak/ios17/compat/StoreKit26.swift'], 'StoreKit', []),
+@@ -95,6 +95,13 @@ MODULES = [
      ('EncoreSmall26', ['../tweak/ios17/compat/Small26.swift'], None, []),
+     ('EncoreLineHeight', ['../tweak/ios17/compat/LineHeight26.swift'], 'CoreText', ['-enable-experimental-feature', 'ModuleSelector']),
  ]
 +# iOS 17.4 and later have some of what these declare. salvage.py leaves those declarations out, and the system's are used.
 +NEWER = tuple(map(int, VERSION.split('.'))) >= (17, 4)
@@ -54,32 +58,32 @@ index 999c3da..6215bb8 100644
  # Source -> the types in it that iOS 17.0 has.
  DEDUPED = {
      'missing/frameworks/Passkeys.swift': ('ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput', 'ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput'),
-@@ -166,12 +173,16 @@ SALVAGED = [
+@@ -168,12 +175,16 @@ SALVAGED = [
        ('CoreTransferable', 'CoreTransferable'), ('Codable', 'Swift'), ('WebKitProxies', 'WebKit'), ('PassKitLater', 'PassKit'), ('FileTypes', 'UniformTypeIdentifiers'),
        ('ShazamKit', 'ShazamKit'), ('Contacts', 'Contacts'))),
  ]
 +SALVAGED += moved
- CSOURCES = ['mobile/LocalAuthPolicy.m', 'mobile/ControlTaps.m', 'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', '../tweak/ios17/compat/System26.m',
+ CSOURCES = ['mobile/LocalAuthPolicy.m', 'mobile/ControlTaps.m', 'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', 'mobile/KernelGuards.c', '../tweak/ios17/compat/System26.m',
              'missing/runtime/StringSpan.c', 'mobile/TaskLocalValues.c', 'mobile/BNNSGraph.c', 'mobile/MetalVersions.m', 'mobile/RetargetMetallib.cpp', 'mobile/HostHitTest.m', 'mobile/SystemGesture.c', 'missing/swiftui/Popover.c', 'missing/swiftui/Popover.s', '../tweak/ios17/compat/Period17.c', '../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/NewerSystem.c', 'mobile/ActivityKitRequest.s', 'missing/runtime/TaskEntries.c', 'missing/runtime/DeinitOnExecutor.c', 'missing/runtime/StartOnMainActor.c', '../tweak/ios17/compat/Glyph17.m', '../tweak/ios17/compat/WebCredentials17.m',
              'missing/small/ToolPicker.m', 'mobile/AsyncIteratorThunk.s', 'mobile/AsyncIteratorThunkSize.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/NewerConstants.m', 'mobile/NewerFunctions.m',
              'mobile/MissingFunctions.c', 'mobile/MissingFunctionThunks.s', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'missing/frameworks/Smaller.c',
              'missing/runtime/Descriptors.s', 'runtime/compat.c', 'missing/uikit/UIKitClasses.m', 'missing/uikit/ServiceClasses.m', 'missing/uikit/AVClasses.m',
              'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c', 'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', '../tweak/ios17/compat/WebCallback.m', '../tweak/ios17/compat/Traits17.m', '../tweak/ios17/compat/SearchTab17.m', '../tweak/ios17/compat/Resolvers17.s', '../tweak/ios17/compat/StaticArrays17.c', '../tweak/ios17/compat/Descriptors17.s', '../tweak/ios17/compat/ModelContainer17.s', '../tweak/ios17/compat/Finance17.c', '../tweak/ios17/compat/Encore17.c']
-+if NEWER:       # these stand in for what iOS 17.4 brought
++if NEWER:
 +    CSOURCES = [s for s in CSOURCES if Path(s).name not in ('WebCallback.m', 'Finance17.c')]
 +    CLANG += ['-DENCORE_HAS_17_4']
  # Linked whatever is wanted: they work by themselves.
- ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mobile/MissingFunctions.c', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'runtime/compat.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/AsyncIteratorThunk.s',
+ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mobile/KernelGuards.c', 'mobile/MissingFunctions.c', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'runtime/compat.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/AsyncIteratorThunk.s',
            'mobile/AsyncIteratorThunkSize.c', 'mobile/MissingFunctionThunks.s', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', 'mobile/OSVersion.m',
-@@ -179,6 +190,7 @@ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mob
+@@ -181,6 +192,7 @@ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mob
            'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/MetalVersions.m',
            '../tweak/ios17/compat/Period17.c',
            '../tweak/ios17/compat/Encore17.c']
 +if NEWER: ALWAYS.remove('../tweak/ios17/compat/WebCallback.m')
  # Exported although iOS 17.0 has them (the reasons are in docs/REWRITE-IOS16.md), and the stand-ins the patcher names.
  FORCED = ['_swift_getAssociatedTypeWitness', '_swift_getAssociatedConformanceWitness', '_swift_getTypeByMangledNameInContext',
-           '_swift_getTypeByMangledNameInContextInMetadataState', '_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF']
-@@ -187,7 +199,7 @@ FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().split
+           '_swift_getTypeByMangledNameInContextInMetadataState', '_swift_getTypeByMangledNameInContext2',
+@@ -190,7 +202,7 @@ FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().split
  # SwiftData takes the entries of #Index and #Unique for properties (compat/SwiftData17.swift).
  FORCED += ['_$s9SwiftData6SchemaC16PropertyMetadataV4name7keypath12defaultValue8metadataAESS_s10AnyKeyPathCypSgAA0cD0_pSgtcfC']
  # Bank data, which FinanceKit has since iOS 17.4 (compat/Finance17.c).
@@ -262,14 +266,14 @@ index 208fef5..99d90d8 100644
      // The section iOS 17's Swift reads an app's own conformance lookups from (newerHooks in ../patcher/rewrite.cpp).
      .runtimeHooks = "__swift59_hooks",
 diff --git a/tweak/package/control b/tweak/package/control
-index 96b42b8..e64d39e 100644
+index c6ee2da..3c88102 100644
 --- a/tweak/package/control
 +++ b/tweak/package/control
 @@ -1,6 +1,6 @@
  Package: dev.px86.encore-lite
  Name: Encore Lite
--Version: 0.6.2
-+Version: 0.6.2+ios177
+-Version: 0.6.6
++Version: 0.6.6+ios177
  Architecture: @ARCHITECTURE@
  Section: Tweaks
  Maintainer: px86 <68357832+px86-dev@users.noreply.github.com>

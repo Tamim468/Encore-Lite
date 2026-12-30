@@ -14,7 +14,7 @@ jobs:
       - name: Get Encore-Lite and add 17.7
         run: |
           git clone https://github.com/px86-dev/Encore-Lite.git src
-          git -C src checkout 9181ee88c5d39070447aa7d27b3681bd9aab25a5
+          git -C src checkout 5d5828a056efdaa74dcfa4b9a4fe28c8e27bea8a
           git -C src apply "$GITHUB_WORKSPACE/ios177.patch"
       - name: Tools
         run: |
