@@ -48,6 +48,7 @@ def main():
     jobs.append(('caches of generic types', ['generic_caches.py']))
     jobs.append(('fields without a name', ['nameless_fields.py']))
     jobs.append(('a question asked elsewhere', ['asked_elsewhere.py']))
+    jobs.append(('a version check of its own', ['own_check.py']))
 
     def run(job):
         name, command = job

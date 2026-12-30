@@ -211,6 +211,15 @@ static void installMisc(void) {
         return ((id (*)(id, SEL, id, id))objc_msgSend)(self, sel_registerName("initWithQueryString:attributes:"), query, @[]);
     }, "@@:@@", NO);
     installAudioPermissions();
+    // iOS 18's, with attributes. The caller appends what it gets, and nil ends the app (ChatGPT on iOS 17, issue 192). iOS 16's library has
+    // it already (shims/uikit/Traits.h).
+    add("NSAttributedString", "attributedStringWithAttachment:attributes:", ^id(id self, id attachment, NSDictionary *attributes) {
+        NSAttributedString *plain = ((id (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("attributedStringWithAttachment:"), attachment);
+        if (!attributes.count) return plain;
+        NSMutableAttributedString *text = [plain mutableCopy];
+        [text addAttributes:attributes range:NSMakeRange(0, text.length)];
+        return text;
+    }, "@@:@@", YES);
     add("PKToolPicker", "initWithToolItems:", ^id(id self, NSArray *items) {
         return ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("init"));
     }, "@@:@", NO);

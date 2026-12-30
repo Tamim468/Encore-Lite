@@ -126,6 +126,26 @@ static void symbolImageCompletion(id self, SEL cmd, id image, id transition, id 
     completeSymbol(self, nil, transition, done);
 }
 
+// Layout guides are never nil: an app puts constraints on them, and those throw (Windows App, issue 244).
+// The tab bar controller's (iOS 26) is what the tab bar leaves free.
+static id contentGuide(UITabBarController *self, SEL cmd) {
+    UILayoutGuide *guide = objc_getAssociatedObject(self, cmd);
+    if (guide.owningView == self.view && guide) return guide;
+    UIView *view = self.view; UILayoutGuide *safe = view.safeAreaLayoutGuide;
+    guide = [UILayoutGuide new];
+    guide.identifier = @"EncoreTabContent";
+    [view addLayoutGuide:guide];
+    NSLayoutConstraint *bottom = [guide.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
+    bottom.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[[guide.topAnchor constraintEqualToAnchor:safe.topAnchor], [guide.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+                                              [guide.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor], bottom]];
+    if ([self.tabBar isDescendantOfView:view]) [guide.bottomAnchor constraintLessThanOrEqualToAnchor:self.tabBar.topAnchor].active = YES;
+    objc_setAssociatedObject(self, cmd, guide, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return guide;
+}
+static id safeGuide(UIView *self, SEL cmd) { return self.safeAreaLayoutGuide; }
+static id safeGuideFor(UIView *self, SEL cmd, id region) { return self.safeAreaLayoutGuide; }
+
 static void checkGrammar(id self, SEL cmd, NSString *text, NSRange range, BOOL wait, void (^done)(NSArray *)) {
     if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(@[]); });
 }
@@ -152,6 +172,9 @@ static void installMissingUIKitSelectors(void) {
         {"UIImageView", "setSymbolImage:withContentTransition:options:completion:", (IMP)symbolImageCompletion, "v@:@@@@?"},
         {"UIBarButtonItem", "setSymbolImage:withContentTransition:", (IMP)symbolImage, "v@:@@"},
         {"UIBarButtonItem", "setSymbolImage:withContentTransition:options:", (IMP)symbolImageOptions, "v@:@@@"},
+        {"UITabBarController", "contentLayoutGuide", (IMP)contentGuide, "@@:"},
+        {"UIWindow", "safeAreaAspectFitLayoutGuide", (IMP)safeGuide, "@@:"},
+        {"UIView", "layoutGuideForLayoutRegion:", (IMP)safeGuideFor, "@@:@"},
         {"UITextChecker", "requestGrammarCheckingOfString:range:waitForAllResults:completionHandler:", (IMP)checkGrammar, "v@:@{_NSRange=QQ}B@?"},
     };
     for (size_t i = 0; i < sizeof explicitOnes / sizeof *explicitOnes; i++) {

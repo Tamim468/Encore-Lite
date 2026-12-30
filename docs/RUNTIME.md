@@ -396,6 +396,10 @@ Answering a call with zero is wrong for a function that is given work to run: th
 (`shims/missing/runtime/StartOnMainActor.swift`). When a button or field does nothing, look for the call with
 `/private/var/tmp/encore-log-missing`.
 
+The same goes for a modifier that is given a body. `animation(_:body:)` and `transaction(_:body:)` returned the view as it
+was, so nothing the body put around it showed: ChatGPT keeps two rows of buttons in the message box of Codex, hides one with
+`opacity` in such a body, and both were drawn over each other (`shims/missing/swiftui/AnimatorModifiers.swift`).
+
 ## The environment, child controllers and linked-on behavior
 
 Found with SoundCloud, which crashed seconds after launch and could not open a screen:
@@ -464,8 +468,11 @@ How names get to apps:
 - A function that returns `some View` also needs the descriptor of its result type exported (`...QOMQ`), or apps get NULL for the type.
   `build_mobile.py` stops when one is missing.
 - `shims/mobile/forced.txt` lists names iOS 16 has as well, but where apps have to get ours: `Binding`'s dynamic member (paths in an
-  Observable object held by `@State`), `Tab` (iOS 16.7 has a private one with another meaning), `Label(_:systemImage:)`, and
-  `ShapeStyle._apply(to:)`. Inside the library, jumps in `shims/mobile/*.c` lead to Apple's.
+  Observable object held by `@State`), `Tab` (iOS 16.7 has a private one with another meaning), `Label(_:systemImage:)`,
+  `ShapeStyle._apply(to:)`, and `ListSectionSpacing` with `listSectionSpacing(_:)`. iOS 16 has a private type of that name, one byte in
+  size and without `custom(_:)`, the trait key and the environment value. With the type from there and the rest from here, the modifier
+  filled less than the app had laid out for it, and SwiftUI took what was left in memory for a key path (ChatGPT's list of Codex tasks).
+  Inside the library, jumps in `shims/mobile/*.c` lead to Apple's.
 - The compiler drops a conformance that the SDK already declares for Apple's type. `shims/missing/borrowed` declares it for a type of
   our own with the same layout, and the build writes Apple's type into the record.
 - `#available(iOS 17, *)` is false inside the library. Never use it there.
@@ -705,3 +712,36 @@ In the patcher:
 - **Universal frameworks** (armv7 beside arm64) are decrypted without starting the app (ESPN Fantasy).
 - **RootHide's files** in an app's folder (`.jbroot`, `.original`, `.tweaked`) are not the app's (issue 160).
 - `(optional)` in the log tells what an app can do without. The rest, counted over many apps, is what to write next.
+
+## What 0.6.7 adds, from the reports after 0.6.6
+
+- **A result that nobody writes.** An `async` function that iOS lacks gets a stand-in which returns nothing (`AsyncIteratorThunk.s`). A generic result is written to a place the
+  caller names in `x0`, which the stand-in does not know, so the caller went on with what was in that memory. `CameraCaptureIntent.appContext` is such a function: Leica LUX
+  released its "context" in the first second (issues 90 and 237), and so did Halide. The real ones were in the library already, without Apple's names (`shims/intents/aliases.txt`).
+  `WidgetInfo.widgetConfigurationIntent(of:)` was another: Muse ended for people with a widget of it on the Home Screen (issue 255). Of 503 stand-ins in the logs of both test phones,
+  five have such a result; `GenericResults.swift` and `ExportStates.swift` have three of them now, and the other two (`Iterable`, `XPCDictionary`) are left.
+- **`LockedCameraCapture`** (iOS 18): camera apps ask at launch what their camera on the Lock Screen has left for them, and the call led to address 0 (Blackmagic Camera, issue 37).
+  `LockedCamera.swift` answers that there is nothing.
+- **Shaders of apps for iOS 26** read textures through `air.get_read_sampler`, which iOS 16's compiler does not know ("Encountered unlowered function call"). `lowerReads` in
+  `metallib.cpp` leaves out the sampler and the offset, which gives the call that Metal 3.0 has. The place of the call is taken by an addition nobody uses, because the metadata
+  counts instructions.
+- **A type from two sides.** iOS 16 has a private `ListSectionSpacing` of one byte. Apps got that one, and `custom(_:)`, the trait and the environment value from here:
+  `listSectionSpacing(_:)` filled less than the app had laid out, and SwiftUI took what was left in memory for a key path (Codex in ChatGPT, issues 98, 111, 158 and 189; found by
+  DrAhmedHesham and RyanWu080). All of it is in `forced.txt` now, and
+  `animation(_:body:)` and `transaction(_:body:)` show what their body puts around the view (pull request 161).
+- **A version check of the program's own.** Antigravity asks `sysctlbyname` for the version, so no import can be answered for it, and a picker's tags had one type where they are made
+  and another where the type is asked for (issues 200 and 230; found by shuke12306). `settleNewerTypes` in `rewrite.cpp` writes the answer into the file, for versions that the
+  program needs anyway. What asks for a later one (26.4 for `task(name:)`) goes on asking, there as where such a view is made. `tweak/tests/own_check.py`.
+- **An empty literal** ends the regex compiler of iOS 16.0, which takes the last character of it. `ignoreCapturesInTypedOutput` added one (Claude on 16.0.2, issues 210 and 243).
+- **Layout guides are not nil.** `UITabBarController.contentLayoutGuide` (iOS 26) was, and a constraint to it throws (Windows App, issue 244).
+- **Signing in with an https callback** (iOS 17.4) works in a web view of the app, which sees the address before it is opened (`WebSignIn.h`; Trakt, issue 248). The system's window
+  belongs to Safari and tells the app only of redirects to a scheme. Cookies are the app's own, and a link that arrives by mail opens in Safari, not there.
+- **On iOS 15:** `HKUnit` answers for units it does not know (Muse, issue 220). A text view with the newer text engine in its container gets the older one over the same text
+  (Gemini's answers, issue 220; `Methods15.m`). Content of a toolbar with state of its own is read while its container is still being made (`SettledValue.c`, Salt Player, issue 250), and items
+  behind an `if` keep their last value when the other branch comes (Claude, issue 258): iOS 15 makes the items once.
+  Charts are an empty place with the size they are given: they told SwiftUI zeros about themselves, which ended Salt Player at its statistics. And installd takes apps whose watch
+  app has widgets (Muse 21, issues 218 and 220): iOS 15 wants a class or a storyboard from every extension, also from those that never run on the phone.
+- **The A12 gets no segment of ours.** Since 0.6.0 the patcher puts what replaces newer instructions into a segment of its own (`processor.cpp`). Muse, Coolapk and Netflix ended at once on
+  the iPhone XS, XS Max and XR (issues 228, 231 and 259; probably 262 and a comment on 37): Muse and Coolapk get that segment for a single instruction, and Netflix ended inside the library
+  that has it. No other chip was reported. The A12 is the only one that lacks an instruction and has the processor's own check of code pages, which is taken for the reason; there was no
+  A12 to try it on. On arm64e chips the code goes into free space behind the load commands, or the instruction stays, as before 0.6.0.

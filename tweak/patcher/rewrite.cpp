@@ -105,11 +105,66 @@ bool containsPerception(const Bytes &d) {                    // swift-perception
     return memmem(d.data(), d.size(), "\0_PerceptionRegistrar", 22) && memmem(d.data(), d.size(), "\0PerceptionCore", 16);
 }
 // SwiftUI's code for tag(_:) and task(name:), compiled into a program for iOS 26: see in_newer_type in Availability.c.
+const std::set<std::string> kNewerTypes = {"_$s7SwiftUI24_TagTraitWritingModifierVMa", "_$s7SwiftUI14_TaskModifier2VMa", "_$s7SwiftUI19_TaskValueModifier2VMa"};
 bool choosesNewerTypes(const Bytes &d, const std::vector<Import> &entries) {
     uint32_t minimum = 0;
     eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == 0x32) minimum = load<uint32_t>(d, at + 12); });      // LC_BUILD_VERSION
-    return minimum >> 16 >= 26 && std::any_of(entries.begin(), entries.end(), [](const Import &e) {
-        return e.name == "_$s7SwiftUI24_TagTraitWritingModifierVMa" || e.name == "_$s7SwiftUI14_TaskModifier2VMa" || e.name == "_$s7SwiftUI19_TaskValueModifier2VMa"; });
+    return minimum >> 16 >= 26 && std::any_of(entries.begin(), entries.end(), [](const Import &e) { return kNewerTypes.count(e.name); });
+}
+// The same choice in a program that has a version check of its own, which nobody can answer from outside (Antigravity reads kern.osproductversion):
+// it is settled in the file. The compiler writes platform, major, minor and patch into w0 to w3, calls, and goes past the newer type on zero. Where the
+// program needs that version anyway, "yes" takes the place of the call; what is newer still goes on asking, as where such a view is made (issue 230).
+int settleNewerTypes(Bytes &d, const std::vector<Import> &entries) {
+    uint32_t minimum = 0;
+    struct Section { uint64_t addr = 0, size = 0; uint32_t offset = 0; } got, stubs, text;
+    eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) {
+        if (cmd == 0x32) minimum = load<uint32_t>(d, at + 12);
+        if (cmd != LC_SEGMENT) return;
+        for (uint32_t i = 0, n = load<uint32_t>(d, at + 64); i < n; i++) {
+            const uint64_t s = at + 72 + (uint64_t)i * 80; char sect[17] = {}, seg[17] = {};
+            load<uint8_t>(d, s + 79);
+            memcpy(sect, d.data() + s, 16); memcpy(seg, d.data() + s + 16, 16);
+            const Section found{load<uint64_t>(d, s + 32), load<uint64_t>(d, s + 40), load<uint32_t>(d, s + 48)};
+            if (found.offset > d.size() || found.size > d.size() - found.offset) continue;
+            if (!strcmp(sect, "__got")) got = found;
+            else if (!strcmp(sect, "__stubs")) stubs = found;
+            else if (!strcmp(sect, "__text") && !strcmp(seg, "__TEXT")) text = found;
+        }
+    });
+    if (!choosesNewerTypes(d, entries) || !got.size || !stubs.size || !text.size) return 0;
+    auto word = [&](uint64_t offset) { uint32_t v; memcpy(&v, d.data() + offset, 4); return v; };
+    std::set<uint64_t> newer;                                // the stubs of those types
+    for (uint64_t i = 0; i < stubs.size / 12; i++) {         // adrp x16, page; ldr x16, [x16, #off]; br x16
+        const uint32_t a = word(stubs.offset + i * 12), l = word(stubs.offset + i * 12 + 4);
+        if ((a & 0x9f00001f) != 0x90000010 || (l & 0xffc003ff) != 0xf9400210) continue;
+        int64_t pages = (int64_t)((a >> 5 & 0x7ffff) << 2 | (a >> 29 & 3)); if (pages & (1 << 20)) pages -= 1 << 21;
+        const uint64_t pc = stubs.addr + i * 12, slot = (pc & ~0xfffULL) + (uint64_t)(pages * 4096) + (uint64_t)(l >> 10 & 0xfff) * 8;
+        if (slot < got.addr || slot - got.addr + 8 > got.size) continue;
+        const uint64_t raw = load<uint64_t>(d, got.offset + (slot - got.addr)), index = raw & 0xffffff;
+        if (raw >> 63 && index < entries.size() && kNewerTypes.count(entries[index].name)) newer.insert(pc);
+    }
+    auto target = [&](uint64_t i, uint32_t bl) { return text.addr + i * 4 + (uint64_t)((int64_t)((int32_t)(bl << 6) >> 6) * 4); };
+    int settled = 0;
+    const uint64_t words = text.size / 4;
+    for (uint64_t i = 4; !newer.empty() && i + 1 < words; i++) {
+        const uint32_t call = word(text.offset + i * 4), past = word(text.offset + i * 4 + 4);
+        if ((call & 0xfc000000) != 0x94000000 || (past & 0xff00001f) != 0x34000000) continue;      // bl; cbz w0
+        uint32_t asked[4]; int known = 0;
+        for (uint64_t k = 1; k <= 4; k++) {                  // mov w0..w3, #n in any order
+            const uint32_t m = word(text.offset + (i - k) * 4);
+            if ((m & 0xffe0001c) == 0x52800000 && !(known & 1 << (m & 3))) { known |= 1 << (m & 3); asked[m & 3] = m >> 5 & 0xffff; }
+        }
+        if (known != 15 || asked[0] != 2 || asked[1] < 26 || (asked[1] << 16 | asked[2] << 8 | asked[3]) > minimum) continue;
+        if (target(i, call) - stubs.addr < stubs.size) continue;        // iOS's own function: the library answers
+        const int64_t reach = (int32_t)(past << 8) >> 13;
+        for (int64_t k = 1; k < reach && k < 64 && i + 1 + (uint64_t)k < words; k++) {
+            const uint32_t w = word(text.offset + (i + 1 + (uint64_t)k) * 4);
+            if ((w & 0xfc000000) != 0x94000000 || !newer.count(target(i + 1 + (uint64_t)k, w))) continue;
+            store<uint32_t>(d, text.offset + i * 4, 0x52800020);         // mov w0, #1
+            settled++; break;
+        }
+    }
+    return settled;
 }
 const std::string kPlatformAsks = "___isPlatformVersionAtLeast", kPlatformAnswers = "_encore_platform_at_least";
 bool containsIntrospect(const Bytes &d) {                    // SwiftUIIntrospect linked into this program, or its own framework
@@ -729,6 +784,9 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
             memset(data.data() + e.nameOffset, 0, asks.size()); memcpy(data.data() + e.nameOffset, answers.data(), answers.size());
             e.name = answers; e.library = S.compatPath; setOrdinal(data, e, compat); report.redirected++;
         }
+
+    // Only where those types come from the library, not from a newer iOS.
+    if (inExports("_$s7SwiftUI24_TagTraitWritingModifierVMa")) report.redirected += settleNewerTypes(data, info.entries);
 
     // Base names of async function pointers (...Tu). A missing one left NULL crashes the caller
     // before any feature guard, so both it and the function it names go to a generic nil stub.

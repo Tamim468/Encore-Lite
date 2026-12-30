@@ -397,6 +397,51 @@ SECTION_CREATE = '_$s7SwiftUI7SectionV6create10isExpanded7content6header6footerA
 NEWER_TYPES = {'_$s7SwiftUI24_TagTraitWritingModifierVMa', '_$s7SwiftUI14_TaskModifier2VMa', '_$s7SwiftUI19_TaskValueModifier2VMa'}
 
 
+def settle_newer_types(data, entries):
+    """The choice between SwiftUI's types of iOS 26 for tag(_:) and task(name:) and those before, in a program with a version check of its own
+    (settleNewerTypes in rewrite.cpp): "yes" takes the place of the call where the program needs that version anyway. Returns how many."""
+    import numpy as np
+    found, minimum, off = {}, 0, 32
+    for _ in range(struct.unpack_from('<I', data, 16)[0]):
+        cmd, cmdsize = struct.unpack_from('<II', data, off)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            for so in range(off + 72, off + 72 + 80 * struct.unpack_from('<I', data, off + 64)[0], 80):
+                sect, seg = (bytes(data[a:a + 16]).rstrip(b'\0') for a in (so, so + 16))
+                if sect in (b'__got', b'__stubs') or (sect, seg) == (b'__text', b'__TEXT'):
+                    found[sect] = struct.unpack_from('<QQI', data, so + 32)
+        elif cmd == 0x32:  # LC_BUILD_VERSION
+            minimum, = struct.unpack_from('<I', data, off + 12)
+        off += cmdsize
+    if len(found) != 3 or minimum >> 16 < 26 or not any(e['name'] in NEWER_TYPES for e in entries):
+        return 0
+    (got, got_size, got_at), (stubs, stubs_size, stubs_at), (text, text_size, text_at) = (found[n] for n in (b'__got', b'__stubs', b'__text'))
+    signed = lambda value, bits: value - (1 << bits) if value >> (bits - 1) else value
+    newer = set()
+    for i in range(stubs_size // 12):               # adrp x16, page; ldr x16, [x16, #off]; br x16
+        a, l = struct.unpack_from('<II', data, stubs_at + 12 * i)
+        if a & 0x9f00001f != 0x90000010 or l & 0xffc003ff != 0xf9400210:
+            continue
+        slot = ((stubs + 12 * i) & ~0xfff) + (signed((a >> 5 & 0x7ffff) << 2 | a >> 29 & 3, 21) << 12) + (l >> 10 & 0xfff) * 8 - got
+        if not 0 <= slot <= got_size - 8:
+            continue
+        raw, = struct.unpack_from('<Q', data, got_at + slot)
+        if raw >> 63 and raw & 0xffffff < len(entries) and entries[raw & 0xffffff]['name'] in NEWER_TYPES:
+            newer.add(stubs + 12 * i)
+    words = np.frombuffer(bytes(data[text_at:text_at + text_size // 4 * 4]), dtype='<u4')
+    target = lambda i: text + 4 * (i + signed(int(words[i]) & 0x3ffffff, 26))
+    settled = 0
+    for i in np.nonzero((words[:-1] & 0xfc000000 == 0x94000000) & (words[1:] & 0xff00001f == 0x34000000))[0]:       # bl; cbz w0
+        i = int(i)
+        moves = {int(m) & 3: int(m) >> 5 & 0xffff for m in words[max(i - 4, 0):i] if m & 0xffe0001c == 0x52800000}
+        if len(moves) != 4 or moves[0] != 2 or moves[1] < 26 or moves[1] << 16 | moves[2] << 8 | moves[3] > minimum or 0 <= target(i) - stubs < stubs_size:
+            continue
+        reach = min(signed(int(words[i + 1]) >> 5 & 0x7ffff, 19), 64)
+        if any(words[k] & 0xfc000000 == 0x94000000 and target(k) in newer for k in range(i + 2, min(i + 1 + reach, len(words)))):
+            struct.pack_into('<I', data, text_at + 4 * i, 0x52800020)       # mov w0, #1
+            settled += 1
+    return settled
+
+
 def contains_introspect(data):
     """Whether SwiftUIIntrospect is linked into this program, or it is that framework."""
     return b'\0SwiftUIIntrospect\0' in data and b'\0PlatformViewVersion\0' in data
@@ -625,6 +670,11 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
                 data[start:start + len(PLATFORM_ASKS)] = PLATFORM_ANSWERS.encode().ljust(len(PLATFORM_ASKS), b'\0')
                 macho.set_import_ordinal(data, ent, compat_ord)
                 hits['platform'] += 1
+
+    if '_$s7SwiftUI24_TagTraitWritingModifierVMa' in exports:
+        settled = settle_newer_types(data, entries)
+        if settled:
+            hits['newer types'] += settled
 
     weak_missing = collections.Counter()
     weak_desc = []

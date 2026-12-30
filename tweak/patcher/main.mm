@@ -33,6 +33,7 @@
 #include <objc/runtime.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sqlite3.h>
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -400,7 +401,7 @@ static RewriteSettings settingsFrom(NSString *data, NSString *compatLibrary) {
 static NSString *adapterOf(const RewriteSettings &s) {
     CC_SHA256_CTX c; CC_SHA256_Init(&c);
     auto add = [&](const std::string &t) { CC_SHA256_Update(&c, t.c_str(), (CC_LONG)t.size() + 1); };
-    add(kEmbeds ? "17" : "15");               // the rules in rewrite.cpp: count up when they change
+    add(kEmbeds ? "19" : "17");               // the rules in rewrite.cpp: count up when they change
     for (auto *names : {&s.compatExports, &s.forced, &s.splitOverlaySymbols, &s.catalog}) {
         for (auto &n : std::set<std::string>(names->begin(), names->end())) add(n);
         add("");
@@ -549,6 +550,8 @@ static const Processor &processor() {
         Processor p;
         p.crc = knows({"hw.optional.armv8_crc32", "hw.optional.arm.FEAT_CRC32"}); p.atomics = knows({"hw.optional.armv8_1_atomics", "hw.optional.arm.FEAT_LSE"});
         p.rcpc = knows({"hw.optional.arm.FEAT_LRCPC"}); p.rcpc2 = knows({"hw.optional.arm.FEAT_LRCPC2"});
+        int kind = 0; size_t size = sizeof kind;
+        p.ownSegment = sysctlbyname("hw.cpusubtype", &kind, &size, nullptr, 0) || kind != 2 /* CPU_SUBTYPE_ARM64E: the A12 and later */;
         return p;
     }();
     return found;
@@ -1203,34 +1206,88 @@ static id encoreFindKey(id obj, NSString *key) {
     return nil;
 }
 
-// The device's signed-in StoreServices session, reused so hermes needs no login or 2FA.
-static NSString *storeToken(void) {
+// The App Store accounts of this phone. A saved token names its account, and the accounts database knows the number of that. There can be several:
+// one that signed out, or another for Media & Purchases. The number was taken from the record of the Apple Music subscription before, which can be
+// another account: "downloaded with another Apple ID" for one's own app (issues 197 and 252).
+struct StoreAccount { NSString *identifier, *token, *number, *storefront; bool active; };
+static std::vector<StoreAccount> storeAccounts(void) {
+    NSMutableDictionary<NSString *, NSString *> *tokens = [NSMutableDictionary dictionary];
     NSDictionary *query = @{(id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: @"com.apple.itunesstored.token",
-                            (id)kSecReturnData: @YES, (id)kSecMatchLimit: (id)kSecMatchLimitOne};
+                            (id)kSecReturnData: @YES, (id)kSecReturnAttributes: @YES, (id)kSecMatchLimit: (id)kSecMatchLimitAll};
     CFTypeRef result = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &result) != errSecSuccess || !result) return nil;
-    NSData *data = (__bridge_transfer NSData *)result;
-    return data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &result) == errSecSuccess && result) {
+        id found = (__bridge_transfer id)result;
+        if ([found isKindOfClass:NSArray.class]) for (NSDictionary *item in found) {
+            NSString *account = text(item[(id)kSecAttrAccount]); NSData *data = item[(id)kSecValueData];
+            NSString *token = [data isKindOfClass:NSData.class] && data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+            if (account.length && token.length) tokens[account] = token;
+        }
+    }
+    std::vector<StoreAccount> out;
+    sqlite3 *db = NULL; sqlite3_stmt *row = NULL;
+    const char *ask = "SELECT a.ZIDENTIFIER, a.ZACTIVE, p.ZKEY, p.ZVALUE FROM ZACCOUNT a JOIN ZACCOUNTTYPE t ON a.ZACCOUNTTYPE = t.Z_PK JOIN ZACCOUNTPROPERTY p ON p.ZOWNER = a.Z_PK "
+                      "WHERE t.ZIDENTIFIER = 'com.apple.account.iTunesStore' AND p.ZKEY IN ('dsid', 'storefrontID')";
+    if (sqlite3_open_v2("/var/mobile/Library/Accounts/Accounts3.sqlite", &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_busy_timeout(db, 2000);
+        if (sqlite3_prepare_v2(db, ask, -1, &row, NULL) == SQLITE_OK) while (sqlite3_step(row) == SQLITE_ROW) {
+            const char *identifier = (const char *)sqlite3_column_text(row, 0), *key = (const char *)sqlite3_column_text(row, 2); const void *bytes = sqlite3_column_blob(row, 3);
+            if (!identifier || !key || !bytes || !tokens[@(identifier)]) continue;
+            id value = [NSKeyedUnarchiver unarchivedObjectOfClasses:[NSSet setWithObjects:NSNumber.class, NSString.class, nil]
+                                                           fromData:[NSData dataWithBytes:bytes length:(NSUInteger)sqlite3_column_bytes(row, 3)] error:NULL];
+            auto it = std::find_if(out.begin(), out.end(), [&](const StoreAccount &one) { return [one.identifier isEqual:@(identifier)]; });
+            if (it == out.end()) it = out.insert(out.end(), {@(identifier), tokens[@(identifier)], nil, nil, sqlite3_column_int(row, 1) != 0});
+            if (!strcmp(key, "dsid")) it->number = [value description]; else it->storefront = [value description];
+        }
+        sqlite3_finalize(row);
+    }
+    sqlite3_close(db);
+    // Without an answer from the database: what the store's settings say, with the only token there is.
+    if (!std::any_of(out.begin(), out.end(), [](const StoreAccount &one) { return one.number.length > 0; }) && tokens.count) {
+        id number = encoreFindKey([NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.itunesstored.plist"], @"aid");
+        if (number) out = {{tokens.allKeys.firstObject, tokens.allValues.firstObject, [number description], nil, true}};
+    }
+    return out;
 }
-static NSDictionary *storePrefs(void) { return [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.itunesstored.plist"]; }
-static NSString *storeDSID(void) { id v = encoreFindKey(storePrefs(), @"aid"); return [v isKindOfClass:NSNumber.class] ? [v stringValue] : ([v isKindOfClass:NSString.class] ? v : nil); }
-static NSString *storeStorefront(void) {
-    NSDictionary *p = storePrefs();
-    id v = p[@"AccountsNotificationPlugin.ActiveStorefrontIdentifier"] ?: encoreFindKey(p, @"ActiveStorefrontIdentifier");
-    return [v isKindOfClass:NSString.class] ? v : nil;
+static NSString *activeStorefront(void) {
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.itunesstored.plist"];
+    return text(p[@"AccountsNotificationPlugin.ActiveStorefrontIdentifier"] ?: encoreFindKey(p, @"ActiveStorefrontIdentifier"));
+}
+
+// The number of the account an app was bought with, as far as its license says it: 32 bits, 0 if it says nothing.
+static uint32_t ownerOf(const App &a) {
+    NSData *license = [NSData dataWithContentsOfFile:[a.path stringByAppendingFormat:@"/SC_Info/%@.sinf", a.executable.lastPathComponent]];
+    const NSRange at = license ? [license rangeOfData:[NSData dataWithBytes:"user" length:4] options:0 range:NSMakeRange(0, license.length)] : NSMakeRange(NSNotFound, 0);
+    if (at.location == NSNotFound || NSMaxRange(at) + 4 > license.length) return 0;
+    uint32_t number; [license getBytes:&number range:NSMakeRange(NSMaxRange(at), 4)];
+    return ntohl(number);
+}
+
+// The owner's account if it is on this phone, or else the one the App Store uses.
+static bool storeAccountFor(const App &a, StoreAccount &out) {
+    const uint32_t owner = ownerOf(a); const std::vector<StoreAccount> all = storeAccounts(); const StoreAccount *best = nullptr;
+    for (auto &one : all) {
+        if (!one.number.length) continue;
+        const bool owns = owner && (uint32_t)one.number.longLongValue == owner;
+        if (owns || (one.active && !best) || !best) best = &one;
+        if (owns) break;
+    }
+    if (!best) return false;
+    out = *best;
+    if (NSString *current = !out.storefront.length || out.active ? activeStorefront() : nil; current.length) out.storefront = current;
+    return out.token.length && out.storefront.length;
 }
 
 static const int kNoSession = 90;
 // Decrypt a v5 (iOS 26/27) app on-device with hermes, into `work` (producing work/<app>).
 static int decryptV5(const App &a, NSString *work, NSString *log) {
-    NSString *token = storeToken(), *dsid = storeDSID(), *storefront = storeStorefront();
-    if (!token.length || !dsid.length || !storefront.length) return kNoSession;
+    StoreAccount account;
+    if (!storeAccountFor(a, account)) return kNoSession;
     // hermes keeps in HOME what it made for this account, which takes minutes to make. launchd gives its jobs none, and the control app and
     // a shell each have another: it is always root's own.
     if (const struct passwd *me = getpwuid(geteuid()); me && me->pw_dir) setenv("HOME", me->pw_dir, 1);
-    setenv("HERMES_TOKEN", token.UTF8String, 1);
-    setenv("HERMES_DSID", dsid.UTF8String, 1);
-    setenv("HERMES_STOREFRONT", storefront.UTF8String, 1);
+    setenv("HERMES_TOKEN", account.token.UTF8String, 1);
+    setenv("HERMES_DSID", account.number.UTF8String, 1);
+    setenv("HERMES_STOREFRONT", account.storefront.UTF8String, 1);
     setenv("HERMES_BIN", kHermesBin.UTF8String, 1);
     setenv("HERMES_URL", kHermesURL, 1);
     setenv("HERMES_SHA256", kHermesSHA256, 1);
@@ -1840,7 +1897,7 @@ static NSString *separately(const App &a, NSString *what) {
 static void separately(const App &a, bool update, bool settle) { separately(a, update ? @"update" : settle ? @"settle" : @"patch"); }
 // Whether an update has to start from the App Store's files to bring the app all that this version of the library has.
 static bool gainsFromOriginals(const App &a, const RewriteSettings &settings) {
-    if (a.major >= 26 && !a.decrypted && !storeToken().length) return false;            // they could not be decrypted now, and the patched ones work
+    if (a.major >= 26 && !a.decrypted && storeAccounts().empty()) return false;            // they could not be decrypted now, and the patched ones work
     for (NSString *rel in filesBelow(a.path)) @autoreleasepool {
         NSString *path = [a.path stringByAppendingPathComponent:rel];
         if (!isEmbedded(rel) && looksLikeMacho(path) && encore_can_replace_stand_ins(readFile(path), settings.compatExports)) return true;

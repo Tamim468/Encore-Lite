@@ -265,6 +265,7 @@ def compile_objects(work, modern=False, ios15=False):
             c('../older15/runtime/UnknownCase.s', clang + desk, False)
             c('../older15/runtime/MachO15.c', cdesk, False)
             c('../older15/runtime/Unique.c', cdesk, False)
+            c('../older15/runtime/SettledValue.c', cdesk, False)
             c('../older15/frameworks/PathShapes15.c', cdesk, False)
             for source in ('EditMenu15.m', 'Classes15.m', 'Methods15.m'):
                 c('../older15/uikit/' + source)
@@ -472,7 +473,7 @@ def compile_objects(work, modern=False, ios15=False):
        extra=('-import-objc-header', str(SRC / 'frameworks/AuthenticationServices.h')))
     if not modern:
         framework_sources = [('Charts', 'Charts', cat), ('ChartsScroll', 'Charts', cat), ('ChartsPlots', 'Charts', cat), ('AppShortcuts', 'AppIntents', cat),
-                             ('CameraCapture', '_AVKit_SwiftUI', cat), ('ExportStates', 'AVFoundation', cat),
+                             ('CameraCapture', '_AVKit_SwiftUI', cat), ('LockedCamera', 'LockedCameraCapture', desk), ('ExportStates', 'AVFoundation', cat), ('GenericResults', 'WidgetKit', cat),
                              ('PhotosPicker', 'PhotosUI', cat), ('FoundationText', 'Foundation', desk), ('FoundationMore', 'Foundation', desk), ('Recurrence', 'Foundation', desk)]
         if ios15:
             framework_sources = [e for e in framework_sources if e[0] not in ('Charts', 'ChartsScroll', 'ChartsPlots', 'AppShortcuts')]
@@ -483,6 +484,7 @@ def compile_objects(work, modern=False, ios15=False):
         if not ios15:
             sw('EncorePhotosPickerSelection', ['frameworks/PhotosPickerSelection.swift'], 'PhotosPickerSelection.o', extra=(*checks_off, *noauto))
         c('frameworks/PhotosPickerCases.s')
+        c('frameworks/LockedCameraCases.s')
     if modern or not ios15:
         sw('EncoreAppIntentsAdditions', ['frameworks/AppIntents.swift'], 'AppIntents.o', 'AppIntents')
     for source in ('VisionBridge.m', 'RoomPlanView.c', 'AuthenticationServicesCompat.m'):

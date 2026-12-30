@@ -31,7 +31,7 @@ iOS 15.0 to 15.5 were not tested on a phone. What 15.0 to 15.3 lack was imitated
 
 That an app opens does not say that all of it works. What is simpler than on iOS 16:
 
-- Parts of frameworks that iOS 15 does not have at all are there so that an app starts, and do nothing: charts are empty, and App Intents, Live Activities and Shortcuts never run. They are written from Apple's interface files by [inert_module.py](../scripts/inert_module.py).
+- Parts of frameworks that iOS 15 does not have at all are there so that an app starts, and do nothing: charts are empty places of their size, and App Intents, Live Activities and Shortcuts never run. They are written from Apple's interface files by [inert_module.py](../scripts/inert_module.py).
 - Search tokens and suggestions are not shown, the context menu of a list for its chosen rows is missing, and shader effects do nothing.
 - Lock Screen widgets do not exist ([WidgetFamily.c](../shims/older15/runtime/WidgetFamily.c)).
 

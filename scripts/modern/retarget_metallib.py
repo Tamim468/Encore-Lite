@@ -15,6 +15,7 @@ LLVM and must not use anything it lacks. A library is converted function by func
   * replaces the metadata-kind table by iOS 16's (its built-in kinds are fixed; a longer table is a "conflicting METADATA_KIND");
   * poison constants -> undef, `fneg x` -> `fsub -0.0, x`, fast-math flags dropped from PHIs (a PHI record must have 1+2k fields);
   * compile-time samplers `[2 x i64] [state, 0]` -> a single i64 `state | 1<<63`;
+  * reads of textures without the sampler and the offset that AIR 2.8 gives them;
   * recomputes everything that depends on positions: module VST offset, function block offsets, the metadata index; renumbers the
     function values and function-local metadata when constants / metadata are added.
 
@@ -463,6 +464,7 @@ class ModuleCtx:
     def __init__(self, mod, top=None):
         self.mod = mod
         self.lowered = set()     # value ids of intrinsics whose every call was lowered away
+        self.added_types, self.retyped = [], {}      # lower_reads: function types, and the declarations that get them
         self.names = {}          # module value id -> symbol name (needs the string table, i.e. `top`)
         if top is not None:
             st = [b for b in top if b.id == STRTAB]
@@ -878,6 +880,61 @@ def lower_funnel_shifts(F):
     return n
 
 
+READS = {'1d': 0, '2d': 0, '3d': 0, '1d_array': 1, '2d_array': 1}         # kinds of textures: numbers between the place and the offset
+READ_SAMPLER = 'air.get_read_sampler'
+
+def lower_reads(F):
+    """AIR 2.8 (iOS 26) reads a texture with two arguments more: a sampler from air.get_read_sampler, which iOS 16 does not know ("unlowered
+    function call", Leica LUX), and an offset, which is always zero. Both are left out, which gives AIR 2.5's function of the same name."""
+    ctx = F.ctx
+    def callee(x):
+        t = x.items[2 + (x.items[1] >> 17 & 1) + 1].target
+        return (t[1], ctx.names.get(t[1], '')) if isinstance(t, tuple) else (None, '')
+    calls = [x for kind, x in F.items if kind == 'inst' and x.code == 34]
+    samplers = [x for x in calls if callee(x)[1] == READ_SAMPLER]
+    if not samplers: return 0
+    number = None
+    for x in calls:
+        vid, name = callee(x)
+        kind = name.split('.')[1] if name.startswith(('air.read_texture_', 'air.read_depth_')) else ''
+        kind = kind.split('_', 2)[2] if kind else ''
+        if kind not in READS: continue
+        idx = 2 + (x.items[1] >> 17 & 1)
+        ops, args = ctx.tops(x.items[idx]), x.items[idx + 2:]
+        at = 3 + READS[kind]                                        # texture, sampler, place, (which of the array), offset, level, access
+        if len(ops) != 2 + at + 3 or len(args) != at + 3: raise Unconvertible('%s with %d arguments' % (name, len(args)))
+        zero = args[at].target
+        null = ctx.mconsts.get(zero[1], (None, (None, 0)))[1][0] == 'null' if isinstance(zero, tuple) else isinstance(zero, LConst) and zero.rec.code == 2
+        if args[1].target not in samplers or ops[2 + at] != ops[4] or not null: raise Unconvertible('%s in another way' % name)
+        want = ops[:3] + ops[4:2 + at] + ops[3 + at:]
+        fn = next((i for i, (c, o) in enumerate(ctx.types) if c == 21 and o == want), None)
+        if fn is None: fn = len(ctx.types); ctx.types.append((21, want)); ctx.added_types.append(want)
+        x.items[idx] = fn
+        x.items[idx + 2:] = args[:1] + args[2:at] + args[at + 1:]
+        ctx.retyped[vid] = fn
+        number = ops[2 + at + 1]
+    if number is None: number = next((i for i, (c, o) in enumerate(ctx.types) if c == 7 and o == [32]), None)
+    if number is None: raise Unconvertible('no i32 type')
+    # What belongs to an instruction names it by its number: something without effect takes the place of the call.
+    for x in samplers:
+        ctx.lowered.add(callee(x)[0])
+        zero = int_const(F, number, 0)
+        x.code = 2; x.abbrev = 3; x.items = [Ref(zero, True), Ref(zero, False), 0]; x.ty = number
+    return len(samplers)
+
+def retype_reads(mod, ctx):
+    """The declarations and types that lower_reads asked for."""
+    tb = find(mod, TYPE)[0]
+    for ops in ctx.added_types: tb.items.append(Record(3, 21, list(ops)))
+    for it in tb.items:
+        if isinstance(it, Record) and it.code == 1: it.ops = [it.ops[0] + len(ctx.added_types)]
+    vid = 0
+    for r in mod.items:
+        if isinstance(r, Record) and r.code in (7, 8, 14, 9, 15):
+            if vid in ctx.retyped: r.ops[2] = ctx.retyped[vid]
+            vid += 1
+
+
 # ======================================================================
 # retarget.py
 # ======================================================================
@@ -1098,7 +1155,7 @@ def shift_function_metadata(fb, first, k):
                 r.ops = head + pairs
 
 def rename_unused_declarations(top, mod, ctx):
-    """An llvm.* intrinsic the old LLVM does not know must not stay declared: keep the record, change the name (same length)."""
+    """An intrinsic the old compiler does not know must not stay declared: keep the record, change the name (same length)."""
     st = [b for b in top if b.id == STRTAB][0]
     rec = next(r for r in st.items if isinstance(r, Record) and r.blob is not None)
     blob = bytearray(rec.blob)
@@ -1107,7 +1164,7 @@ def rename_unused_declarations(top, mod, ctx):
         if isinstance(r, Record) and r.code in (7, 8, 14, 9, 15):
             if vid in ctx.lowered:
                 o = r.ops[0]
-                blob[o:o + 5] = b'encl.'          # 'llvm.' -> 'encl.' (not an intrinsic)
+                blob[o:o + 5] = b'encl.'          # not an intrinsic
             vid += 1
     rec.blob = bytes(blob)
 
@@ -1120,6 +1177,7 @@ def rewrite_module(top, mod, passes, version_fix):
     for F in funcs:
         for p in passes: total += p(F)
     if ctx.lowered: rename_unused_declarations(top, mod, ctx)
+    if ctx.retyped: retype_reads(mod, ctx)
     if total or added or md_added:
         for F, fb in zip(funcs, find(mod, FUNCTION)):
             fb.items = encode_function(F, ctx.nmod + added)
@@ -1151,7 +1209,7 @@ def retarget_module(mod, opts, top=None):
     if opts.get('attrs'): st['attrs'] = strip_attrs(mod)
     if opts.get('poison'): st['poison'] = poison_to_undef(mod)
     if opts.get('unops') or opts.get('versions'):
-        passes = [lower_unops, strip_phi_flags, lower_funnel_shifts] if opts.get('unops') else []
+        passes = [lower_unops, strip_phi_flags, lower_funnel_shifts, lower_reads] if opts.get('unops') else []
         st['unops'], st['consts_added'] = rewrite_module(top, mod, passes, opts.get('versions'))
     if opts.get('samplers'): st['samplers'] = convert_samplers(top, mod)
     if opts.get('kinds'): st['kinds'] = fix_md_kinds(mod)

@@ -49,12 +49,22 @@ static BOOL isStandIn(id type) {
 }
 static id carrierOf(id type) { return objc_getAssociatedObject(type, &kCarrierKey); }
 
-// iOS 15 does not know the watt and throws (Muse, issue 220). It is a joule in a second there.
-static id unitNamed(const char *name) {
-    id (*unit)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend; Class units = objc_getClass("HKUnit");
-    @try { return unit(units, @selector(unitFromString:), @(name)); }
-    @catch (NSException *unknown) { return strcmp(name, "W") ? nil : unit(units, @selector(unitFromString:), @"J/s"); }
+// +[HKUnit unitFromString:] throws at a unit it does not know. iOS 15 does not know the watt, which is a joule in a second there; Muse asks
+// for its units one by one in the first second (issue 220). A unit that is not to be had in other words becomes a plain number.
+static id (*gUnitFrom)(id, SEL, id);
+static id unitFrom(id units, NSString *text) {
+    const SEL from = @selector(unitFromString:);
+    @try { return gUnitFrom(units, from, text); }
+    @catch (NSException *unknown) { if (![text isKindOfClass:NSString.class]) @throw; }
+    // "W/kg" is "J/s*kg": what follows the first stroke is all below it.
+    NSString *joules = [text stringByReplacingOccurrencesOfString:@"(?<![A-Za-z])([TGMkdcmnpfu]?)W/" withString:@"$1J/s*" options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
+    joules = [joules stringByReplacingOccurrencesOfString:@"(?<![A-Za-z])([TGMkdcmnpfu]?)W(?![A-Za-z])" withString:@"$1J/s" options:NSRegularExpressionSearch range:NSMakeRange(0, joules.length)];
+    if (![joules isEqualToString:text]) {
+        @try { return gUnitFrom(units, from, joules); } @catch (NSException *unknown) {}
+    }
+    return ((id (*)(id, SEL))objc_msgSend)(units, sel_registerName("countUnit"));
 }
+static id unitNamed(const char *name) { return ((id (*)(id, SEL, id))objc_msgSend)(objc_getClass("HKUnit"), @selector(unitFromString:), @(name)); }
 static id wattUnit(id self, SEL _cmd) { return unitNamed("W"); }
 
 static id standIn(NSString *identifier, BOOL category) {
@@ -276,6 +286,7 @@ static void installHealthTypes(void) {
     gCategoryFor = (id (*)(id, SEL, id))class_getMethodImplementation(meta, @selector(categoryTypeForIdentifier:));
     // A system that knows them needs nothing from here.
     if (gQuantityFor(objects, @selector(quantityTypeForIdentifier:), @"HKQuantityTypeIdentifierWorkoutEffortScore")) return;
+    gUnitFrom = (id (*)(id, SEL, id))swap(object_getClass(objc_getClass("HKUnit")), @selector(unitFromString:), ^id(id self, NSString *text) { return unitFrom(self, text); });
     class_addMethod(object_getClass(objc_getClass("HKUnit")), sel_registerName("wattUnit"), (IMP)wattUnit, "@@:");       // iOS 16 has it
     gQuantity = subclass("HKQuantityType", "EncoreNewQuantityType");
     gCategory = subclass("HKCategoryType", "EncoreNewCategoryType");

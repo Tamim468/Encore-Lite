@@ -125,7 +125,7 @@ def data_files():
 
 def host(jailbreak):
     """encore-patch for the tests on the Mac: as on a rootful jailbreak, and as on a rootless one (1)."""
-    run('clang++', '-std=c++17', '-fobjc-arc', '-DENCORE_JAILBREAK=%d' % jailbreak, *PATCHER, *FLAGS, '-o', OUT / 'host' / ('encore-patch' + '-rootless' * jailbreak))
+    run('clang++', '-std=c++17', '-fobjc-arc', '-DENCORE_JAILBREAK=%d' % jailbreak, '-lsqlite3', *PATCHER, *FLAGS, '-o', OUT / 'host' / ('encore-patch' + '-rootless' * jailbreak))
 
 
 def side_by_side(library):
@@ -273,7 +273,7 @@ def main():
         for architecture, (number, root, _embeds, _system) in JAILBREAKS.items():
             minimum, kit = 0x0f0000, ('-framework', 'UIKit')
             built[architecture] = (
-                pool.submit(device, PATCHER, architecture + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=%d' % number,
+                pool.submit(device, PATCHER, architecture + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=%d' % number, '-lsqlite3',
                             entitlements=HERE / 'patcher/entitlements.plist', minimum=minimum),
                 *(pool.submit(device, [HERE / folder / (name + '.m')], '%s/%s.dylib' % (architecture, name), '-dynamiclib', '-install_name',
                               '%s/%s%s.dylib' % (root, TWEAKS, name), *more, architectures=('arm64', 'arm64e'), minimum=minimum)

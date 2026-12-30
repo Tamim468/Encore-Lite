@@ -345,6 +345,19 @@ def compiler(module, sdk):
             '-Xfrontend', '-disable-cross-import-overlays', '-Xfrontend', '-disable-autolink-frameworks', '-I', OUTPUT]
 
 
+def shown(lines):
+    """What a view tells SwiftUI about itself has to be true: memory of zeros in its place ended Salt Player at its charts on iOS 15 (issue 250).
+    Such a view is an empty place: it keeps the size it is given."""
+    out = [re.sub(r'(static func (_makeView|_makeViewList)\(view: SwiftUICore::_GraphValue<.*>, inputs: [\w:]+\) -> [\w:]+) \{ encoreInert\(\) \}',
+                  r'\1 { encoreClear\2(view[\\.encoreClear], inputs) }', line) for line in lines]
+    out = [re.sub(r'(static func _viewListCount\(inputs: [\w:]+\) -> [\w:]+\?) \{ encoreInert\(\) \}', r'\1 { encoreClear_viewListCount(Color.self, inputs) }', line) for line in out]
+    # Through a type parameter: asked directly, Color answers with what every view has, which needs a body.
+    return out + ['extension SwiftUICore::View { nonisolated fileprivate var encoreClear: Color { Color.clear } }',
+                  '@inline(never) nonisolated private func encoreClear_makeView<V: SwiftUICore::View>(_ view: _GraphValue<V>, _ inputs: _ViewInputs) -> _ViewOutputs { V._makeView(view: view, inputs: inputs) }',
+                  '@inline(never) nonisolated private func encoreClear_makeViewList<V: SwiftUICore::View>(_ view: _GraphValue<V>, _ inputs: _ViewListInputs) -> _ViewListOutputs { V._makeViewList(view: view, inputs: inputs) }',
+                  '@inline(never) nonisolated private func encoreClear_viewListCount<V: SwiftUICore::View>(_ type: V.Type, _ inputs: _ViewListCountInputs) -> Int? { V._viewListCount(inputs: inputs) }'] * (out != lines)
+
+
 def generate(module, rounds=80, verbose=True, also=()):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     there = present(module) if module in PARTS else set()
@@ -393,6 +406,7 @@ def generate(module, rounds=80, verbose=True, also=()):
         writer.write(nodes, 'file')
         for name in sorted(writer.shared):
             writer.emit('nonisolated(unsafe) private let %s_shared = %s(%s)' % (name, name, '' if name in empty else 'encoreInert: ()'), 0)
+        writer.out = shown(writer.out)
         source.write_text('\n'.join(writer.out) + '\n')
         found = subprocess.run([*map(str, compiler(part if partly else module, sdk)), *(['-wmo', '-emit-sil', '-o', '/dev/null'] if flow else ['-typecheck']), str(source), *([str(extra)] if own else [])], capture_output=True, text=True).stderr
         errors = [(int(m[1]), m[2]) for m in re.finditer(r'^%s:(\d+):\d+: error: (.*)$' % re.escape(str(source)), found, re.M)]

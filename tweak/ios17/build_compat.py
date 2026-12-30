@@ -62,6 +62,7 @@ MODULES = [
     ('EncoreAppIntentsAdditions', ['missing/frameworks/AppIntents.swift'], 'AppIntents', []),
     ('EncoreAppShortcuts', ['missing/frameworks/AppShortcuts.swift'], 'AppIntents', []),
     ('EncoreCameraCapture', ['missing/frameworks/CameraCapture.swift'], '_AVKit_SwiftUI', []),
+    ('EncoreLockedCamera', ['missing/frameworks/LockedCamera.swift'], 'LockedCameraCapture', []),
     ('EncoreExportStates', ['missing/frameworks/ExportStates.swift'], 'AVFoundation', []),
     ('EncoreTranslationSeam', ['missing/frameworks/Translation.swift'], 'Translation', []),
     ('EncoreFoundationMore', ['missing/frameworks/FoundationMore.swift'], 'Foundation', []),
