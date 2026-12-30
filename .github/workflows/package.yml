@@ -1,4 +1,4 @@
-name: iOS 17.7 package
+name: Compile package
 on:
   workflow_dispatch:
     inputs:
