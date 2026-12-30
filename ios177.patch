@@ -37,23 +37,24 @@ index 3bde7ed..5fd810f 100644
          firmware, systems, darwin = '15.0', 'iOS 15 or iOS 16', '21.*|22.*'
      fill = lambda name: (HERE / 'package' / name).read_text().replace('@ARCHITECTURE@', architecture).replace('@ROOT@', root).replace('@FIRMWARE@', firmware).replace('@SYSTEMS@', systems).replace('@DARWIN@', darwin).replace(
 diff --git a/tweak/ios17/build_compat.py b/tweak/ios17/build_compat.py
-index 999c3da..2d42368 100644
+index 999c3da..6215bb8 100644
 --- a/tweak/ios17/build_compat.py
 +++ b/tweak/ios17/build_compat.py
-@@ -93,6 +93,12 @@ MODULES = [
+@@ -93,6 +93,13 @@ MODULES = [
      ('EncoreStoreKit26', ['../tweak/ios17/compat/StoreKit26.swift'], 'StoreKit', []),
      ('EncoreSmall26', ['../tweak/ios17/compat/Small26.swift'], None, []),
  ]
 +# iOS 17.4 and later have some of what these declare. salvage.py leaves those declarations out, and the system's are used.
 +NEWER = tuple(map(int, VERSION.split('.'))) >= (17, 4)
 +MOVED = {'MarketplaceKit': 'EncoreMarketplace17', 'EncoreNfc17': 'EncoreNfc17', 'EncoreNfcScene17': 'EncoreNfcScene17',
-+         'EncoreTranslationSeam': 'EncoreTranslationSeam', 'EncoreTranslationTask': 'EncoreTranslationTask'}
++         'EncoreTranslationSeam': 'EncoreTranslationSeam', 'EncoreTranslationTask': 'EncoreTranslationTask',
++         'ContactProvider': 'EncoreContactProvider17', 'EncoreAppShortcuts': 'EncoreAppShortcuts'}
 +moved = [(MOVED[n], s, a or n, f) for n, s, a, f in MODULES if NEWER and n in MOVED]
 +if NEWER: MODULES = [m for m in MODULES if m[0] not in MOVED]
  # Source -> the types in it that iOS 17.0 has.
  DEDUPED = {
      'missing/frameworks/Passkeys.swift': ('ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput', 'ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput'),
-@@ -166,12 +172,16 @@ SALVAGED = [
+@@ -166,12 +173,16 @@ SALVAGED = [
        ('CoreTransferable', 'CoreTransferable'), ('Codable', 'Swift'), ('WebKitProxies', 'WebKit'), ('PassKitLater', 'PassKit'), ('FileTypes', 'UniformTypeIdentifiers'),
        ('ShazamKit', 'ShazamKit'), ('Contacts', 'Contacts'))),
  ]
@@ -70,7 +71,7 @@ index 999c3da..2d42368 100644
  # Linked whatever is wanted: they work by themselves.
  ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mobile/MissingFunctions.c', 'mobile/MissingData.c', 'mobile/MissingClasses.m', 'runtime/compat.c', '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/AsyncIteratorThunk.s',
            'mobile/AsyncIteratorThunkSize.c', 'mobile/MissingFunctionThunks.s', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m', 'mobile/OSVersion.m',
-@@ -179,6 +189,7 @@ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mob
+@@ -179,6 +190,7 @@ ALWAYS = ['../tweak/ios17/compat/SwiftDataSystem.c', 'mobile/HookNotice.c', 'mob
            'mobile/SymbolNames.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m', 'mobile/MetalVersions.m',
            '../tweak/ios17/compat/Period17.c',
            '../tweak/ios17/compat/Encore17.c']
@@ -78,7 +79,7 @@ index 999c3da..2d42368 100644
  # Exported although iOS 17.0 has them (the reasons are in docs/REWRITE-IOS16.md), and the stand-ins the patcher names.
  FORCED = ['_swift_getAssociatedTypeWitness', '_swift_getAssociatedConformanceWitness', '_swift_getTypeByMangledNameInContext',
            '_swift_getTypeByMangledNameInContextInMetadataState', '_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF']
-@@ -187,7 +198,7 @@ FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().split
+@@ -187,7 +199,7 @@ FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().split
  # SwiftData takes the entries of #Index and #Unique for properties (compat/SwiftData17.swift).
  FORCED += ['_$s9SwiftData6SchemaC16PropertyMetadataV4name7keypath12defaultValue8metadataAESS_s10AnyKeyPathCypSgAA0cD0_pSgtcfC']
  # Bank data, which FinanceKit has since iOS 17.4 (compat/Finance17.c).
