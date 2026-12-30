@@ -1,9 +1,9 @@
-name: Compile package
+name: Build DEB file
 on:
   workflow_dispatch:
     inputs:
       ipados:
-        description: iPadOS version on the iPad (17.7.x)
+        description: Your device firmware version
         default: "17.7.11"
 jobs:
   build:
